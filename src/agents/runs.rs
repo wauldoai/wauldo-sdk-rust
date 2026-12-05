@@ -27,9 +27,9 @@ impl AgentsClient {
     /// `POST /v1/agents/:id/runs` with explicit fact-checker mode.
     ///
     /// `fact_check_mode` accepts `"lexical"` (default, fastest), `"hybrid"`
-    /// (lexical + embeddings, ~3-5s), or `"semantic"` (embeddings + LLM-judge,
-    /// ~5-15s). Hybrid/semantic silently fall back to lexical when the
-    /// server's BGE cache is unavailable.
+    /// (lexical + embeddings, ~3-5s), or `"semantic"` (embeddings only).
+    /// Hybrid/semantic silently fall back to lexical when the server's
+    /// embedding model is unavailable.
     pub async fn run_with_fact_check(
         &self,
         agent_id: &str,

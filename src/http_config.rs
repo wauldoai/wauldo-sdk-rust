@@ -11,6 +11,11 @@ use std::time::Duration;
 /// (`agents::STREAM_IDLE_TIMEOUT`).
 pub(crate) const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 
+/// Whether a credential is bound to an account by the managed client-key verifier.
+pub(crate) fn is_managed_client_key(api_key: Option<&str>) -> bool {
+    api_key.is_some_and(|key| key.starts_with("wld_live_"))
+}
+
 /// Configuration for HTTP client
 #[derive(Clone)]
 pub struct HttpConfig {
@@ -95,8 +100,9 @@ impl HttpConfig {
 
     /// Set the request timeout in seconds.
     ///
-    /// `chat_stream` is not bounded by it: a stream ends when the server
-    /// closes it, or with `Error::Timeout` after 45 s without any data.
+    /// `chat_stream` is not bounded by it: it waits for the response headers,
+    /// then for each read, at most 45 s, and a stream ends when the server
+    /// closes it.
     pub fn with_timeout(mut self, secs: u64) -> Self {
         self.timeout_secs = secs;
         self

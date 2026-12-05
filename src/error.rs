@@ -4,6 +4,68 @@ use thiserror::Error;
 
 use crate::agents::AgentsError;
 
+/// Retry and quota counters returned with an HTTP 429 response.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RateLimitInfo {
+    /// Seconds until the caller should retry.
+    pub retry_after: Option<std::time::Duration>,
+    /// Maximum requests in the current rate-limit window.
+    pub limit: Option<u64>,
+    /// Requests remaining in the current window.
+    pub remaining: Option<u64>,
+    /// Unix timestamp at which the rate limit resets.
+    pub reset_at: Option<u64>,
+}
+
+impl RateLimitInfo {
+    /// Read the standard rate-limit headers and Wauldo's quota error body.
+    pub fn from_response(headers: &reqwest::header::HeaderMap, body: &str) -> Self {
+        let header_number = |names: &[&str]| {
+            names.iter().find_map(|name| {
+                headers
+                    .get(*name)
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.parse::<u64>().ok())
+            })
+        };
+        let parsed = serde_json::from_str::<serde_json::Value>(body).ok();
+        let error = parsed.as_ref().and_then(|value| value.get("error"));
+        let details = error.and_then(|value| value.get("details"));
+        let body_number = |key: &str| {
+            details
+                .and_then(|value| value.get(key))
+                .and_then(|value| value.as_u64())
+        };
+        let retry_after = header_number(&["retry-after"])
+            .or_else(|| {
+                error
+                    .and_then(|value| value.get("retry_after"))
+                    .and_then(|value| value.as_u64())
+            })
+            .or_else(|| body_number("retry_after_seconds"))
+            .or_else(|| header_number(&["ratelimit-reset"]))
+            .map(std::time::Duration::from_secs);
+        let limit = header_number(&["ratelimit-limit", "x-ratelimit-limit"])
+            .or_else(|| body_number("limit"));
+        let remaining = header_number(&["ratelimit-remaining", "x-ratelimit-remaining"])
+            .or_else(|| body_number("remaining"))
+            .or_else(|| {
+                limit
+                    .zip(body_number("current"))
+                    .map(|(limit, current)| limit.saturating_sub(current))
+            });
+        let reset_at = header_number(&["x-ratelimit-reset"])
+            .or_else(|| body_number("reset_at_unix"))
+            .or_else(|| body_number("reset_at"));
+        Self {
+            retry_after,
+            limit,
+            remaining,
+            reset_at,
+        }
+    }
+}
+
 /// Result type alias for SDK operations
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -20,6 +82,13 @@ pub enum Error {
         code: i32,
         message: String,
         data: Option<serde_json::Value>,
+    },
+
+    /// Server returned HTTP 429 after the client's configured retries.
+    #[error("Rate limit exceeded: {message}")]
+    RateLimit {
+        message: String,
+        info: RateLimitInfo,
     },
 
     /// Input validation failed
@@ -88,6 +157,10 @@ impl From<AgentsError> for Error {
                 message: body,
                 data: None,
             },
+            AgentsError::RateLimit { body, info } => Self::RateLimit {
+                message: body,
+                info,
+            },
             AgentsError::Http(e) if e.is_timeout() => {
                 Self::Timeout(format!("Request timed out: {e}"))
             }
@@ -105,8 +178,17 @@ impl From<AgentsError> for Error {
 
 #[cfg(test)]
 mod tests {
-    use super::Error;
+    use super::{Error, RateLimitInfo};
     use crate::agents::{AgentsError, TaskStatus};
+
+    #[test]
+    fn rate_limit_info_reads_additive_unix_reset_timestamp() {
+        let info = RateLimitInfo::from_response(
+            &reqwest::header::HeaderMap::new(),
+            r#"{"error":{"details":{"reset_at":"First day of next month (UTC)","reset_at_unix":1793491200}}}"#,
+        );
+        assert_eq!(info.reset_at, Some(1793491200));
+    }
 
     #[test]
     fn test_error_from_agents_status_is_server_error() {

@@ -107,6 +107,22 @@ impl MockHttpClient {
             .ok_or_else(|| crate::error::Error::connection("MockHttpClient: no models configured"))
     }
 
+    /// A mocked usage report: a Pro account that has sent no request.
+    pub async fn get_usage(&self) -> Result<UsageResponse> {
+        Ok(UsageResponse {
+            plan: "pro".into(),
+            period_start: "2026-01-01T00:00:00Z".into(),
+            period_end: "2026-02-01T00:00:00Z".into(),
+            used: 0,
+            limit: Some(10_000),
+            remaining: Some(10_000),
+            daily_used: 0,
+            daily_limit: None,
+            daily_remaining: None,
+            daily_reset_at: Some("2026-01-02T00:00:00Z".into()),
+        })
+    }
+
     /// Chat completion (mocked, non-streaming) -- ignores the request body
     ///
     /// # Example

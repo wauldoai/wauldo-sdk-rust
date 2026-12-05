@@ -1,8 +1,8 @@
 [package]
 name = "wauldo"
-version = "0.18.0"
+version = "0.19.0"
 edition = "2021"
-rust-version = "1.70"
+rust-version = "1.88"
 authors = ["Wauldo Team"]
 description = "Official Rust SDK for Wauldo — Verified AI answers from your documents"
 license = "MIT"

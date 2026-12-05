@@ -2,6 +2,38 @@
 
 All notable changes to the Wauldo Rust SDK.
 
+## [0.19.0] - 2026-12-05
+
+### Breaking
+- A final HTTP 429 is now `Error::RateLimit` (with `RateLimitInfo`), where it was `Error::Server { code: 429, .. }`, from `HttpClient`, `MemoryClient`, `WorkflowsClient` and `HistoryClient`; `AgentsClient` returns `AgentsError::RateLimit` where it returned `AgentsError::Status { status: 429, .. }`. A `match` on the old variants no longer sees a 429: match `Error::RateLimit { .. }` or `AgentsError::RateLimit { .. }` instead. `Error` is not `#[non_exhaustive]`: an exhaustive `match` on it must also add an arm for the new variant to compile.
+
+### Added
+- `TaskErrorInfo::INPUT_TOO_LARGE` (`input_too_large`), in `TaskErrorInfo::KNOWN_CODES`: a failed task whose input every model refused as too large. Shorten the prompt or use fewer or smaller documents; retrying it unchanged fails again.
+- `HttpClient::get_usage()` (`GET /v1/usage`), returning `UsageResponse`: the account's requests this month and, on the free plans, today. For a Wauldo Studio API key (`wld_live_`). `MockHttpClient::get_usage()` mirrors it.
+- `RateLimitInfo` and `Error::RateLimit` for final HTTP 429 responses from `HttpClient`, `AgentsClient`, `MemoryClient`, `WorkflowsClient` and `HistoryClient`. Retry delay, request limit, remaining requests and reset time are available when the response provides them; the agents clients also expose `AgentsError::RateLimit`.
+- Quota 429 responses expose `details.reset_at_unix` alongside the existing human-readable `details.reset_at`; `RateLimitInfo.reset_at` reads the Unix timestamp.
+
+### Documentation
+- Quickstart now starts with a direct API key from Wauldo Studio; RapidAPI remains documented as a legacy `HttpClient` option.
+
+### Deprecated
+- `AgentClient::reason()` and `AgentClient::reason_with_options()` (`#[deprecated]`): the MCP server has no reasoning tool (`reason_tree_of_thought`), so every call failed with a server error. They now validate their arguments and return `Error::ToolNotFound("reason_tree_of_thought")` without calling the server. Removed in the next major version; ask a model through `HttpClient::chat()` instead.
+
+### Fixed
+- `HttpClient`: a `Retry-After` longer than 30 s (a daily quota answers with the hours left until it resets) returns `Error::RateLimit` at once instead of sleeping through it inside the call; `RateLimitInfo.retry_after` says when to come back. Shorter waits are still honoured.
+- `HttpClient::chat_stream`: dropping the receiver closes the connection at once. Keep-alives never reach the channel and the stream has no total timeout, so since 0.18.0 a caller that dropped the receiver while no content was coming kept the connection open until the server's next content (for as long as the server only sent keep-alives; before 0.18.0, the 120 s total timeout ended it).
+- `HttpClient::chat_stream`: connecting is bounded at 10 s, like `AgentsClient::stream_task`. The 45 s bound also covers the wait for the response headers, whatever `timeout_secs` is: `chat_stream` then returns `Error::Timeout` (documented now).
+- `HttpClient::upload_file`: when reading the file fails inside its worker task (a panic), the error says the read panicked or was cancelled, and no longer carries the panic's message, which could quote the file's path or content.
+
+### Changed
+- **Compatibility: Rust 1.88 or later.** `rust-version` is 1.88 (was 1.70): the latest versions of the crate's dependencies need it. Checked on a new project: it builds with Rust 1.88 and fails with 1.87. A project on an older compiler stays on 0.18.0 or pins those dependencies.
+
+### Documentation
+- The crate documentation (the docs.rs landing page) describes the clients as they are — `HttpClient`, `AgentsClient`, the memory, workflow and history clients, `MockHttpClient`, and `AgentClient` as the local MCP client — with a fact-check quick start against `api.wauldo.com`. It announced "two client interfaces" and a chat sample on localhost.
+- `TaskVerification::support_score`: the score rises with the share of claims the sources support (0 when none are, up to 1 when all are). Depending on the verification path it is that share or a stricter function of it, and it is capped when the verdict is downgraded: read it with the verdict, not as a ratio.
+- `TaskVerification::verification_retries`: always 0, kept for compatibility; the verification never starts a new run of the agent.
+- `Verdict::InsufficientClaims`: the answer states nothing that can be checked (empty, only greetings, opinions or code, or a statement that the sources do not cover the question); it used to say "too short or empty". The server no longer lists such sentences as claims.
+
 ## [0.18.0] - 2026-11-23
 
 The first release on crates.io since 0.16.0: it also carries the changes listed under 0.17.0 and 0.17.1, which were never published there.

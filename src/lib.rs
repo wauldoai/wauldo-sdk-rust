@@ -1,28 +1,44 @@
-//! Wauldo Rust SDK
+//! Official Rust client for the Wauldo API: AI agents whose answers are checked
+//! against their sources, fact-checking of any text, answers from your documents,
+//! and OpenAI-compatible chat.
 //!
-//! Provides two client interfaces:
-//! - `AgentClient` — MCP server client (stdio JSON-RPC) for reasoning, planning, tools
-//! - `HttpClient` — REST API client (OpenAI-compatible) for chat, embeddings, RAG, orchestrator
+//! The clients:
+//! - [`HttpClient`] — fact-check ([`HttpClient::fact_check`]), document upload and
+//!   query, chat and streaming. Works with a direct API key or a RapidAPI key.
+//! - [`AgentsClient`] — create agents, run them ([`AgentsClient::run_and_wait`]),
+//!   stream a run, pause and approve it; each finished run carries a
+//!   [`TaskVerification`] with its verdict and support score. Needs a direct API key.
+//! - [`memory::MemoryClient`], [`WorkflowsClient`], [`history::HistoryClient`] — memory,
+//!   state-machine workflows and the log of finished tasks.
+//! - [`MockHttpClient`] — a stand-in for `HttpClient` in tests.
+//! - [`AgentClient`] — a different thing: the client of a local MCP server (stdio).
 //!
-//! # Quick Start (HTTP API)
+//! # Quick start
 //!
 //! ```rust,no_run
-//! use wauldo::{HttpClient, ChatRequest, ChatMessage, Result};
+//! use wauldo::{HttpClient, HttpConfig};
 //!
 //! #[tokio::main]
-//! async fn main() -> Result<()> {
-//!     let client = HttpClient::localhost()?;
-//!
-//!     let models = client.list_models().await?;
-//!     println!("Models: {:?}", models.data.iter().map(|m| &m.id).collect::<Vec<_>>());
-//!
-//!     let req = ChatRequest::new("qwen2.5:7b", vec![ChatMessage::user("Hello!")]);
-//!     let resp = client.chat(req).await?;
-//!     println!("{}", resp.choices[0].message.content.as_deref().unwrap_or(""));
-//!
+//! async fn main() -> wauldo::Result<()> {
+//!     let client = HttpClient::new(
+//!         HttpConfig::new("https://api.wauldo.com").with_api_key("YOUR_API_KEY"),
+//!     )?;
+//!     let result = client
+//!         .fact_check(
+//!             "Returns are accepted within 60 days.",
+//!             "Returns are accepted within 14 days of purchase.",
+//!             None,
+//!             None,
+//!             None,
+//!         )
+//!         .await?;
+//!     println!("{} {}", result.verdict, result.action); // rejected block
 //!     Ok(())
 //! }
 //! ```
+//!
+//! The README (on crates.io and GitHub) covers keys, agents, documents, errors,
+//! retries and timeouts: <https://github.com/wauldoai/wauldo-sdk-rust>.
 
 mod client;
 pub mod conversation;
@@ -51,7 +67,7 @@ pub mod workflows;
 
 pub use client::AgentClient;
 pub use conversation::Conversation;
-pub use error::{Error, Result};
+pub use error::{Error, RateLimitInfo, Result};
 pub use http_client::HttpClient;
 pub use http_config::HttpConfig;
 pub use http_types::*;

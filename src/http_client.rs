@@ -1,7 +1,8 @@
 //! HTTP client for Wauldo REST API (OpenAI-compatible)
 
+use crate::agents::STREAM_CONNECT_TIMEOUT;
 use crate::conversation::Conversation;
-use crate::error::{Error, Result};
+use crate::error::{Error, RateLimitInfo, Result};
 use crate::http_config::{HttpConfig, STREAM_IDLE_TIMEOUT};
 use crate::http_types::*;
 use crate::retry::RetryConfig;
@@ -16,6 +17,7 @@ pub struct HttpClient {
     /// For `chat_stream`: no total timeout, only `STREAM_IDLE_TIMEOUT`.
     pub(crate) stream_client: reqwest::Client,
     pub(crate) base_url: String,
+    managed_client_key: bool,
     pub(crate) retry_config: RetryConfig,
     pub(crate) on_request: Option<fn(&str, &str)>,
     pub(crate) on_response: Option<fn(u16, u64)>,
@@ -25,6 +27,8 @@ pub struct HttpClient {
 impl HttpClient {
     /// Create client with full configuration
     pub fn new(config: HttpConfig) -> Result<Self> {
+        let managed_client_key =
+            crate::http_config::is_managed_client_key(config.api_key.as_deref());
         let mut headers = HeaderMap::new();
         headers.insert(
             CONTENT_TYPE,
@@ -37,6 +41,9 @@ impl HttpClient {
             headers.insert(AUTHORIZATION, val);
         }
         for (name, value) in &config.extra_headers {
+            if managed_client_key && name.eq_ignore_ascii_case("x-rapidapi-user") {
+                continue;
+            }
             let header_name: reqwest::header::HeaderName = name
                 .parse()
                 .map_err(|e| Error::connection(format!("Invalid header name '{}': {}", name, e)))?;
@@ -52,6 +59,7 @@ impl HttpClient {
             .map_err(|e| Error::connection(format!("HTTP client error: {}", e)))?;
         // A total timeout would cut a stream that is still alive.
         let stream_client = reqwest::Client::builder()
+            .connect_timeout(STREAM_CONNECT_TIMEOUT)
             .read_timeout(STREAM_IDLE_TIMEOUT)
             .default_headers(headers)
             .build()
@@ -60,6 +68,7 @@ impl HttpClient {
             client,
             stream_client,
             base_url: config.base_url,
+            managed_client_key,
             retry_config: RetryConfig {
                 max_retries: config.max_retries,
                 backoff_ms: config.retry_backoff_ms,
@@ -88,6 +97,12 @@ impl HttpClient {
         self.get("/v1/models").await
     }
 
+    /// The calling account's requests this month (and today on a no-cost plan) --
+    /// GET /v1/usage. Needs a Wauldo Studio API key (`wld_live_`).
+    pub async fn get_usage(&self) -> Result<UsageResponse> {
+        self.get("/v1/usage").await
+    }
+
     /// Chat completion (non-streaming) -- POST /v1/chat/completions
     pub async fn chat(&self, request: ChatRequest) -> Result<ChatResponse> {
         if request.messages.is_empty() {
@@ -110,9 +125,12 @@ impl HttpClient {
 
     /// Chat completion with SSE streaming -- POST /v1/chat/completions
     ///
-    /// The stream is not bounded by `timeout_secs`. If nothing arrives for
-    /// 45 s (not even a keep-alive), the channel yields `Error::Timeout`
-    /// and closes.
+    /// The stream is not bounded by `timeout_secs`; 45 s without a byte
+    /// bounds each wait instead. Response headers that take longer make this
+    /// call return `Error::Timeout`; once the stream is open, a silence that
+    /// long (not even a keep-alive) makes the channel yield `Error::Timeout`
+    /// and close. Connecting is bounded at 10 s. Dropping the receiver closes
+    /// the connection.
     pub async fn chat_stream(
         &self,
         request: ChatRequest,
@@ -143,12 +161,20 @@ impl HttpClient {
             })?;
         let status = resp.status().as_u16();
         if !resp.status().is_success() {
+            let headers = resp.headers().clone();
             let body = resp.text().await.unwrap_or_default();
             let message = serde_json::from_str::<serde_json::Value>(&body)
                 .ok()
                 .and_then(|v| v.get("error")?.get("message")?.as_str().map(String::from))
-                .unwrap_or(body);
-            let err = Error::server(status as i32, message);
+                .unwrap_or_else(|| body.clone());
+            let err = if status == reqwest::StatusCode::TOO_MANY_REQUESTS.as_u16() {
+                Error::RateLimit {
+                    message,
+                    info: RateLimitInfo::from_response(&headers, &body),
+                }
+            } else {
+                Error::server(status as i32, message)
+            };
             if let Some(hook) = self.on_error {
                 hook(&err);
             }
@@ -172,6 +198,12 @@ impl HttpClient {
         input: EmbeddingInput,
         model: impl Into<String>,
     ) -> Result<EmbeddingResponse> {
+        if self.managed_client_key {
+            return Err(Error::server(
+                403,
+                "POST /v1/embeddings is not available to managed client keys",
+            ));
+        }
         self.post(
             "/v1/embeddings",
             &EmbeddingRequest {
@@ -297,7 +329,7 @@ impl HttpClient {
     /// Verify text claims against source context -- POST /v1/fact-check
     ///
     /// Guard is a hallucination firewall: checks whether LLM output is
-    /// supported by source documents. Blocks wrong answers before users see them.
+    /// supported by source documents, and flags the claims the sources do not support.
     ///
     /// When `query` is provided, the response carries a `relevance` block
     /// scoring how well `text` addresses the question — fully decoupled from
@@ -432,6 +464,18 @@ mod tests {
 
     fn client() -> HttpClient {
         HttpClient::new(HttpConfig::new("http://localhost:3000").with_api_key("k")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn managed_client_key_rejects_embeddings_before_network_io() {
+        let client =
+            HttpClient::new(HttpConfig::new("http://127.0.0.1:1").with_api_key("wld_live_test"))
+                .unwrap();
+        let error = client
+            .embeddings(EmbeddingInput::Single("hello".into()), "model")
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::Server { code: 403, .. }));
     }
 
     #[tokio::test]

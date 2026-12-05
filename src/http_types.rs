@@ -88,6 +88,31 @@ pub struct Usage {
     pub total_tokens: u32,
 }
 
+// ── Usage ───────────────────────────────────────────────────────────────
+
+/// Response from `GET /v1/usage`: the calling account's usage, for a Wauldo Studio API key
+/// (`wld_live_`) only. `limit` and `remaining` are `None` on an unmetered plan; the `daily_*`
+/// fields are set on the no-cost plans, whose requests are also capped per UTC day.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageResponse {
+    pub plan: String,
+    pub period_start: String,
+    pub period_end: String,
+    pub used: u64,
+    #[serde(default)]
+    pub limit: Option<u64>,
+    #[serde(default)]
+    pub remaining: Option<u64>,
+    #[serde(default)]
+    pub daily_used: u64,
+    #[serde(default)]
+    pub daily_limit: Option<u64>,
+    #[serde(default)]
+    pub daily_remaining: Option<u64>,
+    #[serde(default)]
+    pub daily_reset_at: Option<String>,
+}
+
 // ── Models ──────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

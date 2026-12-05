@@ -18,14 +18,16 @@ use crate::types::*;
 /// # Example
 ///
 /// ```rust,no_run
-/// use wauldo::{AgentClient, ReasoningOptions};
+/// use wauldo::{AgentClient, SourceType};
 ///
 /// #[tokio::main]
 /// async fn main() -> wauldo::Result<()> {
 ///     let mut client = AgentClient::new().connect().await?;
 ///
-///     let result = client.reason("How to optimize?").await?;
-///     println!("{}", result.solution);
+///     let result = client
+///         .extract_concepts("fn main() { println!(\"hi\"); }", SourceType::Code)
+///         .await?;
+///     println!("{} concepts", result.concepts.len());
 ///
 ///     client.disconnect().await;
 ///     Ok(())

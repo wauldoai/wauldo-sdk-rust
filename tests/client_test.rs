@@ -120,6 +120,7 @@ fn test_plan_options_default() {
 // ============================================================================
 
 #[tokio::test]
+#[allow(deprecated)]
 async fn test_reason_empty_problem() {
     let mut client = AgentClient::with_options(ClientOptions::new().auto_connect(false));
 
@@ -134,6 +135,7 @@ async fn test_reason_empty_problem() {
 }
 
 #[tokio::test]
+#[allow(deprecated)]
 async fn test_reason_whitespace_problem() {
     let mut client = AgentClient::with_options(ClientOptions::new().auto_connect(false));
 
@@ -142,6 +144,7 @@ async fn test_reason_whitespace_problem() {
 }
 
 #[tokio::test]
+#[allow(deprecated)]
 async fn test_reason_invalid_depth() {
     let mut client = AgentClient::with_options(ClientOptions::new().auto_connect(false));
 
@@ -157,6 +160,7 @@ async fn test_reason_invalid_depth() {
 }
 
 #[tokio::test]
+#[allow(deprecated)]
 async fn test_reason_invalid_branches() {
     let mut client = AgentClient::with_options(ClientOptions::new().auto_connect(false));
 
@@ -169,6 +173,19 @@ async fn test_reason_invalid_branches() {
         .reason_with_options("test", ReasoningOptions::new().branches(11))
         .await;
     assert!(result.is_err());
+}
+
+/// The MCP server has no reasoning tool: once its arguments are valid,
+/// `reason` says so without calling the server.
+#[tokio::test]
+#[allow(deprecated)]
+async fn test_reason_returns_tool_not_found() {
+    let mut client = AgentClient::with_options(ClientOptions::new().auto_connect(false));
+
+    match client.reason("How to sort nearly sorted data?").await {
+        Err(Error::ToolNotFound(name)) => assert_eq!(name, "reason_tree_of_thought"),
+        other => panic!("expected ToolNotFound, got {other:?}"),
+    }
 }
 
 #[tokio::test]

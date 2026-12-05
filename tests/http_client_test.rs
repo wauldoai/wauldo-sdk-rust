@@ -463,3 +463,106 @@ fn test_parse_chunks_malformed_json() {
     let items = data["chunks"].as_array().unwrap();
     assert!(items.is_empty());
 }
+
+// ============================================================================
+// Account usage and client-key refusals
+// ============================================================================
+
+const CLIENT_KEY: &str = concat!(
+    "wld_live_0123456789abcdef_",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+);
+
+fn client_for(server: &wiremock::MockServer, api_key: &str) -> HttpClient {
+    HttpClient::new(HttpConfig {
+        base_url: server.uri(),
+        api_key: Some(api_key.to_string()),
+        ..Default::default()
+    })
+    .expect("client")
+}
+
+#[tokio::test]
+async fn test_get_usage_reads_the_account_report() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/usage"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "plan": "basic",
+            "period_start": "2026-12-01T00:00:00Z",
+            "period_end": "2027-01-01T00:00:00Z",
+            "used": 12, "limit": 500, "remaining": 488,
+            "daily_used": 3, "daily_limit": 50, "daily_remaining": 47,
+            "daily_reset_at": "2026-12-05T00:00:00Z"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let usage = client_for(&server, CLIENT_KEY)
+        .get_usage()
+        .await
+        .expect("usage");
+    assert_eq!(
+        (usage.plan.as_str(), usage.used, usage.remaining),
+        ("basic", 12, Some(488))
+    );
+    assert_eq!(
+        (usage.daily_used, usage.daily_limit, usage.daily_remaining),
+        (3, Some(50), Some(47))
+    );
+}
+
+#[tokio::test]
+async fn test_get_usage_unmetered_plan_has_no_limits() {
+    use wiremock::matchers::path;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(path("/v1/usage"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "plan": "mega", "period_start": "a", "period_end": "b", "used": 7,
+            "limit": null, "remaining": null, "daily_used": 0, "daily_limit": null,
+            "daily_remaining": null, "daily_reset_at": "c"
+        })))
+        .mount(&server)
+        .await;
+
+    let usage = client_for(&server, CLIENT_KEY)
+        .get_usage()
+        .await
+        .expect("usage");
+    assert_eq!(
+        (usage.limit, usage.remaining, usage.daily_limit),
+        (None, None, None)
+    );
+}
+
+/// The refusal is the one the TypeScript SDK throws and the one the Python SDK raises (a
+/// `ServerError` with code 403), and nothing is sent.
+#[tokio::test]
+async fn test_embeddings_refused_locally_for_a_client_key() {
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let err = client_for(&server, CLIENT_KEY)
+        .embeddings(EmbeddingInput::Single("text".into()), "model")
+        .await
+        .unwrap_err();
+    match err {
+        wauldo::Error::Server { code, message, .. } => {
+            assert_eq!(code, 403);
+            assert!(message.contains("not available"), "{message}");
+        }
+        other => panic!("expected a 403 server error, got {other:?}"),
+    }
+}

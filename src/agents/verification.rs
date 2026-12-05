@@ -13,7 +13,8 @@ pub enum Verdict {
     Block,
     Conflict,
     Unverified,
-    /// The answer was too short or empty to extract a claim to verify.
+    /// The answer states nothing that can be checked: empty, only greetings,
+    /// opinions or code, or a statement that the sources do not cover the question.
     #[serde(rename = "INSUFFICIENT_CLAIMS")]
     InsufficientClaims,
     /// Fallback for server-side verdicts added after this SDK version.
@@ -47,6 +48,8 @@ pub struct TaskVerification {
     pub verification_source: String,
     #[serde(default)]
     pub claims: Vec<TaskClaim>,
+    /// Always 0: kept for compatibility; the verification never starts a new
+    /// run of the agent.
     #[serde(default)]
     pub verification_retries: u32,
     /// Human-readable context for non-SAFE verdicts.
@@ -77,8 +80,12 @@ pub struct TaskVerification {
 impl TaskVerification {
     /// Public name for [`trust_score`](Self::trust_score).
     ///
-    /// Returns the fraction of claims (0-1) that are supported by the
-    /// provided sources. Identical to the `trust_score` field — the
+    /// A score from 0 to 1 that rises with the share of the answer's claims
+    /// the sources support: 0 when they support none, up to 1 when they
+    /// support all. Depending on the verification path it is that share or a
+    /// stricter function of it, and it is capped when the verdict is
+    /// downgraded: read it with the verdict, not as a ratio. Identical to the
+    /// `trust_score` field — the
     /// JSON wire format keeps `trust_score` for backward compatibility,
     /// but the public marketing name is *support score*. Prefer this
     /// method in new code.

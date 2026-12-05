@@ -99,7 +99,11 @@ impl AgentsClient {
                 h.insert("Authorization", val);
             }
         }
-        if let Some(t) = &self.tenant {
+        if let Some(t) = self
+            .tenant
+            .as_ref()
+            .filter(|_| !crate::http_config::is_managed_client_key(self.api_key.as_deref()))
+        {
             if let Ok(val) = t.parse() {
                 h.insert("x-rapidapi-user", val);
             }
@@ -108,6 +112,9 @@ impl AgentsClient {
             for (k, v) in extra_map.iter() {
                 h.insert(k.clone(), v.clone());
             }
+        }
+        if crate::http_config::is_managed_client_key(self.api_key.as_deref()) {
+            h.remove("x-rapidapi-user");
         }
         h
     }
@@ -145,6 +152,7 @@ impl AgentsClient {
             };
             let status = resp.status();
             if !status.is_success() {
+                let response_headers = resp.headers().clone();
                 if attempt < self.max_retries && should_retry(&method, status) {
                     let retry_after = parse_retry_after(&resp);
                     tokio::time::sleep(retry_delay(attempt, self.retry_backoff, retry_after)).await;
@@ -152,10 +160,11 @@ impl AgentsClient {
                     continue;
                 }
                 let body_str = resp.text().await.unwrap_or_default();
-                return Err(AgentsError::Status {
-                    status: status.as_u16(),
-                    body: body_str,
-                });
+                return Err(AgentsError::from_http_response(
+                    status.as_u16(),
+                    body_str,
+                    &response_headers,
+                ));
             }
             if status == StatusCode::NO_CONTENT {
                 return Ok(None);
@@ -344,6 +353,19 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(out.id, "a1");
+    }
+
+    #[test]
+    fn managed_client_key_does_not_send_tenant_override() {
+        let client = AgentsClient::new("http://localhost:3000")
+            .with_api_key("wld_live_test")
+            .with_tenant("legacy-tenant");
+        let headers = client.headers(None);
+        assert!(headers.get("x-rapidapi-user").is_none());
+        assert_eq!(
+            headers.get("authorization").unwrap(),
+            "Bearer wld_live_test"
+        );
     }
 
     #[tokio::test]

@@ -1,36 +1,42 @@
-//! Tree-of-Thought reasoning methods for AgentClient
-
-use serde_json::json;
+//! Tree-of-Thought reasoning methods for AgentClient: deprecated, the MCP
+//! server has no reasoning tool.
 
 use crate::error::{Error, Result};
 use crate::types::*;
 
 use super::AgentClient;
 
+/// Name of the tool these methods used to call; the server never had it.
+const REASONING_TOOL: &str = "reason_tree_of_thought";
+
 impl AgentClient {
-    /// Perform Tree-of-Thought reasoning
+    /// Tree-of-Thought reasoning: not available.
     ///
-    /// # Example
-    ///
-    /// ```rust,no_run
-    /// # use wauldo::{AgentClient, ReasoningOptions};
-    /// # async fn example() -> wauldo::Result<()> {
-    /// let mut client = AgentClient::new().connect().await?;
-    /// let result = client
-    ///     .reason_with_options(
-    ///         "What's the best sorting algorithm?",
-    ///         ReasoningOptions::new().depth(4).branches(3)
-    ///     )
-    ///     .await?;
-    /// # Ok(())
-    /// # }
-    /// ```
+    /// The MCP server has no reasoning tool, so this always returns
+    /// [`Error::ToolNotFound`] once `problem` is valid, without calling the
+    /// server.
+    #[deprecated(
+        since = "0.19.0",
+        note = "the MCP server has no reasoning tool: this always returns \
+                Error::ToolNotFound. Removed in the next major version; ask a model \
+                through HttpClient::chat() instead."
+    )]
     pub async fn reason(&mut self, problem: &str) -> Result<ReasoningResult> {
+        #[allow(deprecated)]
         self.reason_with_options(problem, ReasoningOptions::default())
             .await
     }
 
-    /// Perform reasoning with custom options
+    /// Tree-of-Thought reasoning with options: not available.
+    ///
+    /// Validates its arguments, then returns [`Error::ToolNotFound`]: the MCP
+    /// server has no reasoning tool.
+    #[deprecated(
+        since = "0.19.0",
+        note = "the MCP server has no reasoning tool: this always returns \
+                Error::ToolNotFound. Removed in the next major version; ask a model \
+                through HttpClient::chat() instead."
+    )]
     pub async fn reason_with_options(
         &mut self,
         problem: &str,
@@ -59,67 +65,6 @@ impl AgentClient {
             ));
         }
 
-        let content = self
-            .call_tool(
-                "reason_tree_of_thought",
-                json!({
-                    "problem": problem,
-                    "depth": depth,
-                    "branches": branches
-                }),
-            )
-            .await?;
-
-        Ok(self.parse_reasoning_result(&content, problem, depth, branches))
-    }
-
-    pub(crate) fn parse_reasoning_result(
-        &self,
-        content: &str,
-        problem: &str,
-        depth: usize,
-        branches: usize,
-    ) -> ReasoningResult {
-        // Try JSON first (structured output from server v0.2+)
-        if let Ok(data) = serde_json::from_str::<serde_json::Value>(content) {
-            if let Some(solution) = data.get("solution").and_then(|s| s.as_str()) {
-                return ReasoningResult {
-                    problem: data["problem"].as_str().unwrap_or(problem).to_string(),
-                    solution: solution.to_string(),
-                    thought_tree: data["thought_tree"].as_str().unwrap_or(content).to_string(),
-                    depth: data["depth"].as_u64().unwrap_or(depth as u64) as usize,
-                    branches: data["branches"].as_u64().unwrap_or(branches as u64) as usize,
-                    raw_content: content.to_string(),
-                };
-            }
-        }
-
-        // Fallback: markdown heuristic parser (server v0.1.x)
-        let mut solution = String::new();
-        let mut in_solution = false;
-
-        for line in content.lines() {
-            if line.contains("Solution:") || line.contains("Best path:") {
-                in_solution = true;
-                continue;
-            }
-            if in_solution && !line.trim().is_empty() {
-                solution = line.trim().to_string();
-                break;
-            }
-        }
-
-        ReasoningResult {
-            problem: problem.to_string(),
-            solution: if solution.is_empty() {
-                "See thought tree for analysis".to_string()
-            } else {
-                solution
-            },
-            thought_tree: content.to_string(),
-            depth,
-            branches,
-            raw_content: content.to_string(),
-        }
+        Err(Error::ToolNotFound(REASONING_TOOL.to_string()))
     }
 }

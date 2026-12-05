@@ -78,7 +78,7 @@ impl HttpClient {
             .to_string();
         let data = tokio::task::spawn_blocking(move || read_upload(&path))
             .await
-            .map_err(|e| Error::connection(format!("File read task failed: {}", e)))??;
+            .map_err(|e| read_task_failed(&e))??;
         self.upload_file_bytes(data, filename, title, options).await
     }
 
@@ -265,6 +265,18 @@ fn multipart_body(
     body
 }
 
+/// The error for a file read that did not complete: panicked or cancelled,
+/// never the panic's message — tokio's `JoinError` text includes it, and it
+/// can quote the file's path or content.
+fn read_task_failed(e: &tokio::task::JoinError) -> Error {
+    let what = if e.is_panic() {
+        "panicked"
+    } else {
+        "was cancelled"
+    };
+    Error::connection(format!("File read task {what}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -308,6 +320,17 @@ mod tests {
         let accents = "é".repeat(1_000_000);
         let ascii = "a".repeat(size - overhead - accents.len());
         accents + &ascii
+    }
+
+    #[tokio::test]
+    async fn test_upload_file_read_task_failure_hides_the_panic_message() {
+        let secret = String::from("confidential file line");
+        let join_error = tokio::task::spawn_blocking(move || panic!("read failed on: {secret}"))
+            .await
+            .expect_err("panics");
+        let err = read_task_failed(&join_error);
+        assert!(!err.to_string().contains("confidential"), "{err}");
+        assert!(err.to_string().contains("panicked"), "{err}");
     }
 
     #[tokio::test]

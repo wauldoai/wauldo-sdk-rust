@@ -1,9 +1,11 @@
-//! Streams are not cut by the 120 s request timeout, and a silent one fails.
+//! Streams are not cut by the 120 s request timeout, a silent one fails, and
+//! dropping the receiver of `chat_stream` closes its connection.
 //!
 //! Each test runs on a paused tokio clock against a raw SSE server in the
 //! same runtime: minutes of server time pass instantly, and the server
 //! sends a keep-alive every 15 s, as the real one does.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -154,4 +156,140 @@ async fn test_agents_request_unanswered_times_out_at_120s() {
         waited >= Duration::from_secs(120) && waited < Duration::from_secs(121),
         "{waited:?}"
     );
+}
+
+/// `chat_stream` waits this long for a byte, headers included (45 s, three
+/// missed keep-alives; the constant is private to the crate).
+const CHAT_IDLE: Duration = Duration::from_secs(45);
+
+/// Serves one connection: the response head, `first`, then a keep-alive every
+/// 15 s until the client closes its side. Returns the base URL and a receiver
+/// told when the server saw the connection closed.
+async fn serve_until_closed(first: String) -> (String, tokio::sync::oneshot::Receiver<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let (closed_tx, closed_rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.expect("accept");
+        read_request(&mut sock).await;
+        let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+                    cache-control: no-cache\r\nconnection: close\r\n\r\n";
+        sock.write_all(head.as_bytes()).await.expect("head");
+        sock.write_all(first.as_bytes()).await.expect("first");
+        let (mut rd, mut wr) = sock.into_split();
+        let mut byte = [0u8; 1];
+        loop {
+            tokio::select! {
+                // The client sends nothing more: a read ends only when it closes.
+                _ = rd.read(&mut byte) => break,
+                _ = tokio::time::sleep(KEEP_ALIVE) => {
+                    if wr.write_all(b": keep-alive\n\n").await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = closed_tx.send(());
+    });
+    (format!("http://{addr}"), closed_rx)
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_chat_stream_dropped_receiver_closes_the_connection() {
+    let (url, closed) = serve_until_closed(content_frame("Hello")).await;
+    let client = HttpClient::new(HttpConfig::new(url)).expect("client");
+    let mut rx = client.chat_stream(chat_request()).await.expect("open");
+    assert_eq!(rx.recv().await.expect("first").expect("ok"), "Hello");
+    let dropped = Instant::now();
+    drop(rx);
+    // Keep-alives alone would hold it open for ever: nothing bounds the stream
+    // in total, and they never reach the channel.
+    tokio::time::timeout(Duration::from_secs(120), closed)
+        .await
+        .expect("connection still open 120 s after the receiver was dropped")
+        .expect("server task");
+    assert!(dropped.elapsed() < KEEP_ALIVE, "{:?}", dropped.elapsed());
+}
+
+static HEADERS_REQUESTS: AtomicUsize = AtomicUsize::new(0);
+static HEADERS_RESPONSES: AtomicUsize = AtomicUsize::new(0);
+static HEADERS_ERRORS: AtomicUsize = AtomicUsize::new(0);
+
+#[tokio::test(start_paused = true)]
+async fn test_chat_stream_headers_never_sent_times_out_with_its_headers_and_hooks() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let (head_tx, head_rx) = tokio::sync::oneshot::channel::<String>();
+    tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.expect("accept");
+        let mut buf = vec![0u8; 8192];
+        let n = sock.read(&mut buf).await.expect("read request");
+        let _ = head_tx.send(String::from_utf8_lossy(&buf[..n]).to_lowercase());
+        std::future::pending::<()>().await;
+    });
+    let mut config = HttpConfig::new(format!("http://{addr}"))
+        .with_api_key("sk-test")
+        .with_header("X-RapidAPI-Key", "rk")
+        .with_timeout(5);
+    config.on_request = Some(|_, _| {
+        HEADERS_REQUESTS.fetch_add(1, Ordering::SeqCst);
+    });
+    config.on_response = Some(|_, _| {
+        HEADERS_RESPONSES.fetch_add(1, Ordering::SeqCst);
+    });
+    config.on_error = Some(|_| {
+        HEADERS_ERRORS.fetch_add(1, Ordering::SeqCst);
+    });
+    let client = HttpClient::new(config).expect("client");
+    let start = Instant::now();
+    let err = client.chat_stream(chat_request()).await.unwrap_err();
+    let waited = start.elapsed();
+    // The idle bound, not `timeout_secs` (5 s): the stream client has none.
+    assert!(matches!(err, Error::Timeout(_)), "{err:?}");
+    assert!(
+        waited >= CHAT_IDLE && waited < CHAT_IDLE + Duration::from_secs(1),
+        "{waited:?}"
+    );
+    // The stream's own client carries the default headers too.
+    let head = head_rx.await.expect("request head");
+    assert!(head.contains("authorization: bearer sk-test"), "{head}");
+    assert!(head.contains("x-rapidapi-key: rk"), "{head}");
+    let hooks = (
+        HEADERS_REQUESTS.load(Ordering::SeqCst),
+        HEADERS_RESPONSES.load(Ordering::SeqCst),
+        HEADERS_ERRORS.load(Ordering::SeqCst),
+    );
+    assert_eq!(hooks, (1, 0, 1));
+}
+
+/// A connect that never completes: a listener whose accept queue is full drops
+/// further SYNs (Linux), so the client is left waiting for the handshake.
+#[cfg(target_os = "linux")]
+#[tokio::test(start_paused = true)]
+async fn test_chat_stream_connect_never_completes_times_out_at_10s() {
+    use tokio::net::TcpSocket;
+
+    let sock = TcpSocket::new_v4().expect("socket");
+    sock.bind("127.0.0.1:0".parse().unwrap()).expect("bind");
+    let listener = sock.listen(1).expect("listen");
+    let addr = listener.local_addr().expect("addr");
+    // Nobody accepts: fill the queue until a connect hangs.
+    let mut held = Vec::new();
+    for _ in 0..16 {
+        match tokio::time::timeout(Duration::from_secs(1), TcpStream::connect(addr)).await {
+            Ok(Ok(stream)) => held.push(stream),
+            _ => break,
+        }
+    }
+    assert!(held.len() < 16, "the accept queue never filled");
+    let client = HttpClient::new(HttpConfig::new(format!("http://{addr}"))).expect("client");
+    let start = Instant::now();
+    let err = client.chat_stream(chat_request()).await.unwrap_err();
+    let waited = start.elapsed();
+    assert!(matches!(err, Error::Timeout(_)), "{err:?}");
+    assert!(
+        waited >= Duration::from_secs(10) && waited < Duration::from_secs(11),
+        "{waited:?}"
+    );
+    drop(listener);
 }

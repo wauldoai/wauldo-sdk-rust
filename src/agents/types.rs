@@ -4,6 +4,8 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::error::RateLimitInfo;
+
 use super::verification::{RaceResult, TaskVerification};
 
 /// Max bytes the client will accept from a single response. Protects
@@ -16,9 +18,9 @@ pub const MAX_RESPONSE_SIZE: usize = 10 * 1024 * 1024; // 10 MB
 /// later is not a breaking change.
 ///
 /// Converts into the crate's [`crate::Error`] (`?` works in a function that
-/// returns `wauldo::Result`): `Status` becomes `Error::Server` with the HTTP
-/// status as `code` and the response body as `message`. A failed task is
-/// not an error: read [`Task::error_info`].
+/// returns `wauldo::Result`): `Status` becomes `Error::Server` and `RateLimit`
+/// becomes `Error::RateLimit` with retry metadata. A failed task is not an
+/// error: read [`Task::error_info`].
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum AgentsError {
@@ -27,6 +29,9 @@ pub enum AgentsError {
 
     #[error("HTTP {status}: {body}")]
     Status { status: u16, body: String },
+
+    #[error("HTTP 429: {body}")]
+    RateLimit { body: String, info: RateLimitInfo },
 
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
@@ -54,6 +59,24 @@ pub enum AgentsError {
         /// The wait that ran out.
         waited: std::time::Duration,
     },
+}
+
+impl AgentsError {
+    /// Preserve retry and quota metadata when converting an HTTP response.
+    pub(crate) fn from_http_response(
+        status: u16,
+        body: String,
+        headers: &reqwest::header::HeaderMap,
+    ) -> Self {
+        if status == 429 {
+            Self::RateLimit {
+                info: RateLimitInfo::from_response(headers, &body),
+                body,
+            }
+        } else {
+            Self::Status { status, body }
+        }
+    }
 }
 
 pub type AgentsResult<T> = std::result::Result<T, AgentsError>;

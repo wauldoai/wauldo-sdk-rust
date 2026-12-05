@@ -111,7 +111,11 @@ impl MemoryClient {
                 h.insert("Authorization", val);
             }
         }
-        if let Some(t) = &self.tenant {
+        if let Some(t) = self
+            .tenant
+            .as_ref()
+            .filter(|_| !crate::http_config::is_managed_client_key(self.api_key.as_deref()))
+        {
             if let Ok(val) = t.parse() {
                 h.insert("x-rapidapi-user", val);
             }
@@ -135,13 +139,15 @@ impl MemoryClient {
         if status == StatusCode::NO_CONTENT {
             return Ok(None);
         }
+        let response_headers = resp.headers().clone();
         let bytes = bounded_read(resp, MAX_RESPONSE_SIZE).await?;
         if !status.is_success() {
             let body = String::from_utf8_lossy(&bytes).into_owned();
-            return Err(AgentsError::Status {
-                status: status.as_u16(),
+            return Err(AgentsError::from_http_response(
+                status.as_u16(),
                 body,
-            });
+                &response_headers,
+            ));
         }
         if bytes.is_empty() {
             return Ok(None);

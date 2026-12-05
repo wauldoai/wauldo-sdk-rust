@@ -1,6 +1,11 @@
 //! Exponential backoff retry for transient HTTP errors
 
-use crate::error::{Error, Result};
+use crate::error::{Error, RateLimitInfo, Result};
+
+/// Longest `Retry-After` worth waiting for inside one call. Beyond it the server is naming a
+/// quota window (a daily quota answers with the time left until it resets), not a pause: the
+/// error is returned at once, and its `retry_after` says when to come back.
+pub const MAX_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Retry configuration
 #[derive(Debug, Clone, Copy)]
@@ -21,7 +26,8 @@ impl Default for RetryConfig {
 /// Execute an HTTP request with exponential backoff on transient errors
 ///
 /// Retries on HTTP 429 (rate limit) and 503 (service unavailable), as well
-/// as network-level failures. Respects the `Retry-After` header when present.
+/// as network-level failures. Respects the `Retry-After` header when present; one longer than
+/// [`MAX_RETRY_AFTER`] returns the error at once instead of sleeping through it.
 /// Non-retryable status codes (e.g. 400, 401, 404) fail immediately.
 ///
 /// # Example
@@ -61,11 +67,22 @@ pub async fn request_with_retry<T: serde::de::DeserializeOwned>(
             Ok(resp) if is_retryable(resp.status()) => {
                 let status = resp.status().as_u16();
                 let retry_after = parse_retry_after(&resp);
+                let response_headers = resp.headers().clone();
                 let body = resp.text().await.unwrap_or_else(|e| {
                     tracing::warn!("Failed to read error body: {}", e);
                     String::new()
                 });
-                last_err = Error::server(status as i32, body);
+                last_err = if status == 429 {
+                    Error::RateLimit {
+                        info: RateLimitInfo::from_response(&response_headers, &body),
+                        message: body,
+                    }
+                } else {
+                    Error::server(status as i32, body)
+                };
+                if retry_after.is_some_and(|wait| wait > MAX_RETRY_AFTER) {
+                    return Err(last_err);
+                }
                 if attempt < config.max_retries {
                     let delay = retry_after.unwrap_or(backoff_duration(config, attempt));
                     tracing::warn!(attempt, status, ?delay, "Retrying request");
@@ -115,4 +132,54 @@ fn parse_retry_after(resp: &reqwest::Response) -> Option<std::time::Duration> {
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u64>().ok())
         .map(std::time::Duration::from_secs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    async fn call(server: &MockServer) -> Result<serde_json::Value> {
+        let client = reqwest::Client::new();
+        let config = RetryConfig {
+            max_retries: 3,
+            backoff_ms: 1,
+        };
+        let url = format!("{}/v1/models", server.uri());
+        request_with_retry(&client, &config, || client.get(&url).build()).await
+    }
+
+    #[tokio::test]
+    async fn retry_after_beyond_the_cap_returns_the_429_at_once() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "3600"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let err = call(&server).await.unwrap_err();
+        match err {
+            Error::RateLimit { info, .. } => {
+                assert_eq!(info.retry_after, Some(std::time::Duration::from_secs(3600)))
+            }
+            other => panic!("expected a rate limit, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn short_retry_after_is_waited_for_then_retried() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "0"))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
+            .mount(&server)
+            .await;
+        let body = call(&server).await.expect("second attempt");
+        assert_eq!(body["ok"], true);
+    }
 }

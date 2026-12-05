@@ -27,6 +27,9 @@ impl TaskErrorInfo {
     pub const INVALID_PRESET: &'static str = "invalid_preset";
     /// The agent's inline workflow could not be loaded. Fix the agent.
     pub const INVALID_AGENT_CONFIG: &'static str = "invalid_agent_config";
+    /// The request is too large for the model. Shorten the prompt or use fewer or smaller
+    /// documents.
+    pub const INPUT_TOO_LARGE: &'static str = "input_too_large";
     /// The model service is saturated. Retry in a few minutes.
     pub const RATE_LIMITED: &'static str = "rate_limited";
     /// The run did not finish within its time limit. Retry, or simplify the request.
@@ -36,9 +39,10 @@ impl TaskErrorInfo {
     /// The run failed for another reason. Retry later.
     pub const RUN_FAILED: &'static str = "run_failed";
     /// Every code this SDK version knows.
-    pub const KNOWN_CODES: [&'static str; 6] = [
+    pub const KNOWN_CODES: [&'static str; 7] = [
         Self::INVALID_PRESET,
         Self::INVALID_AGENT_CONFIG,
+        Self::INPUT_TOO_LARGE,
         Self::RATE_LIMITED,
         Self::TIMEOUT,
         Self::MODEL_UNAVAILABLE,

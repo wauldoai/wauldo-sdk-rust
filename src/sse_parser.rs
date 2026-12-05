@@ -13,7 +13,15 @@ pub async fn parse_sse_stream(
     use futures_util::StreamExt;
     let mut stream = resp.bytes_stream();
     let mut buf = Vec::<u8>::new();
-    while let Some(chunk) = stream.next().await {
+    loop {
+        // The caller dropped the receiver: stop reading and release the
+        // connection now. Keep-alives never reach `tx`, and the stream has
+        // no total timeout, so nothing else would notice.
+        let next = tokio::select! {
+            _ = tx.closed() => return Ok(()),
+            next = stream.next() => next,
+        };
+        let Some(chunk) = next else { break };
         match chunk {
             Ok(bytes) => {
                 buf.extend_from_slice(&bytes);

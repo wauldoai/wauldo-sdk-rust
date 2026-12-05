@@ -1,349 +1,488 @@
+<p align="center"><img src="https://wauldo.com/img/logo-wauldo.png" alt="Wauldo" width="88"></p>
+
 <h1 align="center">Wauldo Rust SDK</h1>
 
+<h3 align="center">Verified AI agents and fact-checking for Rust — answers checked against their sources</h3>
+
 <p align="center">
-  <strong>Verified AI answers from your documents — with the sources to prove it.</strong>
+  <strong>An answer alone does not tell you whether its sources back it.</strong><br>
+  <strong>Wauldo checks, then returns a verdict and a support score from 0 to 1.</strong>
 </p>
 
 <p align="center">
-  Most RAG APIs guess. Wauldo verifies.
+  Check any text against its source, or run an agent and read its answer together with its verification.
 </p>
 
 <p align="center">
-  Sources on every answer &nbsp;|&nbsp; claim-by-claim fact-check &nbsp;|&nbsp; <a href="https://wauldo.com/benchmarks">public weekly benchmarks</a>
+  <a href="https://crates.io/crates/wauldo"><img src="https://img.shields.io/crates/v/wauldo?style=for-the-badge&logo=rust&logoColor=white&color=dea584" alt="crates.io"></a>
+  <a href="https://docs.rs/wauldo"><img src="https://img.shields.io/docsrs/wauldo?style=for-the-badge&logo=docs.rs&logoColor=white" alt="docs.rs"></a>
+  <a href="https://github.com/wauldoai/wauldo-sdk-rust/blob/main/LICENSE"><img src="https://img.shields.io/crates/l/wauldo?style=for-the-badge&color=22c55e" alt="License: MIT"></a>
 </p>
 
 <p align="center">
-  <a href="https://crates.io/crates/wauldo"><img src="https://img.shields.io/crates/v/wauldo.svg" alt="crates.io" /></a>&nbsp;
-  <a href="https://crates.io/crates/wauldo"><img src="https://img.shields.io/crates/d/wauldo.svg" alt="Downloads" /></a>&nbsp;
-  <img src="https://img.shields.io/badge/rust-1.70+-orange.svg" alt="Rust" />&nbsp;
-  <img src="https://img.shields.io/badge/License-MIT-green.svg" alt="MIT" />
+  <a href="https://wauldo.com/docs">Docs</a> ·
+  <a href="https://wauldo.com/leaderboard">Benchmarks</a> ·
+  <a href="https://wauldo.com/pricing">Pricing</a> ·
+  <a href="https://rapidapi.com/binnewzzin/api/smart-rag-api">Legacy RapidAPI key</a> ·
+  <a href="https://docs.rs/wauldo">API reference</a>
 </p>
 
-<p align="center">
-  <a href="https://wauldo.com/demo">Demo</a> &bull;
-  <a href="https://wauldo.com/docs">Docs</a> &bull;
-  <a href="https://rapidapi.com/binnewzzin/api/smart-rag-api">Free API Key</a> &bull;
-  <a href="https://wauldo.com/benchmarks">Benchmarks</a>
-</p>
+<p align="center"><sub>Rust 1.88+ · async (tokio) · rustls · MIT</sub></p>
 
 ---
 
-## Quickstart (30 seconds)
+## What this is
 
-```toml
-[dependencies]
-wauldo = "0.18"
-tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+Wauldo is an API for AI agents with verification built in: each agent's answer is checked against your documents and comes back with a verdict and a support score from 0 to 1. This crate is its official Rust client — agents, fact-checking, answers from your documents and OpenAI-compatible chat.
+
+## Quickstart
+
+```bash
+cargo add wauldo
+cargo add tokio --features rt-multi-thread,macros
 ```
 
+Create a direct API key in [Wauldo Studio](https://wauldo.com/studio/keys). Keep it on a trusted server and pass it to `HttpConfig`; requests use `Authorization: Bearer`.
+
 ```rust
-use wauldo::{HttpClient, HttpConfig, Result};
+use wauldo::{HttpClient, HttpConfig};
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> wauldo::Result<()> {
     let client = HttpClient::new(
         HttpConfig::new("https://api.wauldo.com").with_api_key("YOUR_API_KEY"),
     )?;
-
-    // Upload a document
-    client.rag_upload("Our refund policy allows returns within 60 days...", Some("policy.txt".into())).await?;
-
-    // Ask a question — answer is verified against the source
-    let result = client.rag_query("What is the refund policy?", None).await?;
-    println!("Answer: {}", result.answer);
-    println!("Grounded: {}", result.grounded());
+    let result = client
+        .fact_check(
+            "Returns are accepted within 60 days.",
+            "Returns are accepted within 14 days of purchase.",
+            None,
+            None,
+            None,
+        )
+        .await?;
+    println!("{} {}", result.verdict, result.action);
+    if let Some(claim) = result.claims.first() {
+        println!("{:?} - {:?}", claim.reason, claim.evidence);
+    }
     Ok(())
 }
 ```
 
-> Got your key from RapidAPI? Use the RapidAPI host instead — see [RapidAPI](#rapidapi).
+Example output:
 
-```
-Output:
-Answer: Returns are accepted within 60 days of purchase.
-Grounded: true | Confidence: 92%
-```
-
-[Try the demo](https://wauldo.com/demo) | [Get a free API key](https://rapidapi.com/binnewzzin/api/smart-rag-api)
-
----
-
-## Why Wauldo (and not standard RAG)
-
-**Typical RAG pipeline**
-
-```
-retrieve → generate → hope it's correct
+```text
+rejected block
+Some("numerical_mismatch") - Some("Returns are accepted within 14 days of purchase.")
 ```
 
-**Wauldo pipeline**
+The source says 14 days and the claim says 60: the claim is rejected, the recommended action is to block it, and the reason comes with the passage that contradicts it.
 
-```
-retrieve → extract facts → generate → verify → return or refuse
-```
-
-If the answer can't be verified, it returns **"insufficient evidence"** instead of guessing.
-
-### See the difference
-
-```
-Document: "Refunds are processed within 60 days"
-
-Typical RAG:  "Refunds are processed within 30 days"     ← wrong
-Wauldo:       "Refunds are processed within 60 days"     ← verified
-              or "insufficient evidence" if unclear       ← safe
-```
-
----
-
-## Examples
-
-### Upload a PDF and ask questions
+**Then run an agent.** An agent run needs a direct API key for `https://api.wauldo.com` (Enterprise, see [pricing](https://wauldo.com/pricing)): `AgentsClient` cannot send the RapidAPI headers. A run is checked against the documents you uploaded, so the sample uploads the policy first.
 
 ```rust
-// Upload — text extraction + quality scoring happens server-side
-let upload = client.upload_file("contract.pdf", Some("Q3 Contract".into()), None).await?;
-let quality = upload.quality.as_ref().map_or("n/a", |q| q.label.as_str());
-println!("Extracted {} chunks, quality: {}", upload.chunks_count, quality);
+use wauldo::{AgentsClient, CreateAgentRequest, HttpClient, HttpConfig, RunOptions, DEFAULT_WAIT_TIMEOUT};
 
-// Query
-let result = client.rag_query("What are the payment terms?", None).await?;
-println!("Answer: {}", result.answer);
-println!("Confidence: {:.0}%", result.confidence() * 100.0);
-println!("Grounded: {}", result.grounded());
-```
+async fn first_agent() -> wauldo::Result<()> {
+    HttpClient::new(HttpConfig::new("https://api.wauldo.com").with_api_key("YOUR_API_KEY"))?
+        .rag_upload("Returns are accepted within 14 days of purchase.", Some("returns-policy.txt".into()))
+        .await?;
 
-### Guard — fact-check any LLM output
-
-```rust
-let result = client.guard(
-    "Returns are accepted within 60 days.",
-    "Our policy allows returns within 14 days.",
-    Some("lexical"),
-    None,
-    None,
-).await?;
-println!("Verdict: {}", result.verdict);        // "rejected"
-println!("Action: {}", result.action);           // "block"
-println!("Reason: {:?}", result.claims[0].reason); // Some("numerical_mismatch")
-```
-
-Optionally score how well the text answers the original question — decoupled
-from the factual verdict (a verified answer can still be off-topic):
-
-```rust
-let result = client.fact_check(
-    "Rust was first released in 2010 by Mozilla Research.",
-    "Rust is a systems language released in 2010 by Mozilla Research.",
-    Some("lexical"),
-    Some("What year was Rust released?"),
-    None, // relevance_mode defaults to "fast" server-side
-).await?;
-println!("Verdict: {}", result.verdict); // "verified"
-if let Some(relevance) = &result.relevance {
-    println!("Relevance: {} ({:.2})", relevance.verdict, relevance.score);
-}
-```
-
-### Deployed Agents — create, run, stream
-
-```rust
-use futures_util::StreamExt;
-use wauldo::agents::{
-    AgentsClient, AgentsError, CreateAgentRequest, RunOptions, TaskErrorInfo, DEFAULT_WAIT_TIMEOUT,
-};
-
-let agents = AgentsClient::new("https://api.wauldo.com")
-    .with_api_key("YOUR_API_KEY")
-    .with_tenant("my-tenant");
-// Transient failures are retried (`with_max_retries`, default 3; Retry-After honoured):
-// 429/503 on any call, 500/502/504 and connection errors on GET only.
-
-let agent = agents.create(CreateAgentRequest {
-    name: "support-bot".into(),
-    wauldo_toml: r#"[agent]
-name = "support-bot"
-[model]
-provider = "openrouter"
-name = "auto""#.into(),
-    description: "Answers refund questions".into(),
-    preset: Some("general_task".into()), // or "rust_backend_architect", ...
-    ..Default::default()
-}).await?;
-
-// One call: the server holds the response while the run completes,
-// so a quick run comes back verified in a single round-trip.
-let task = agents.run_and_wait(
-    &agent.id,
-    "Can I return a shirt 30 days after purchase?",
-    RunOptions::default(),
-    DEFAULT_WAIT_TIMEOUT, // 360 s: enough for ordinary runs; pass more for long ones
-).await?;
-println!("{}", task.result.as_deref().unwrap_or(""));
-if let Some(v) = &task.verification {
-    println!("verdict: {:?}",  v.verdict);        // Safe | Unverified | Block | ...
-    println!("trust:   {}",    v.trust_score);    // 0.0 – 1.0
-    println!("message: {}",    v.message.as_deref().unwrap_or("<none>"));
-}
-
-// Need progress events? Start the run, then stream each workflow state as it completes.
-let run = agents.run(&agent.id, "Can I return a shirt 30 days after purchase?", None).await?;
-let stream = agents.stream_task(&run.task_id).await?;
-futures_util::pin_mut!(stream);
-while let Some(ev) = stream.next().await {
-    let ev = ev?;
-    // STREAM_LAGGED is a notice, not a state: the stream fell behind, the run goes on and
-    // the terminal event still comes (agents.get_task holds every state of the run).
-    println!("  {}: {}ms  ({} tok)", ev.state_name, ev.duration_ms, ev.completion_tokens);
-    if let Some(end) = ev.terminal_payload() { // last event: result + verification, nothing left to fetch
-        println!("{}", end.result.unwrap_or_default());
+    let agents = AgentsClient::new("https://api.wauldo.com").with_api_key("YOUR_API_KEY");
+    let agent = agents
+        .create(CreateAgentRequest {
+            name: "support-bot".into(),
+            wauldo_toml: "[agent]\nname = \"support-bot\"\n[model]\nprovider = \"openrouter\"\nname = \"auto\"".into(),
+            ..Default::default()
+        })
+        .await?;
+    let task = agents
+        .run_and_wait(&agent.id, "Can I return a shirt 30 days after purchase?", RunOptions::default(), DEFAULT_WAIT_TIMEOUT)
+        .await?;
+    println!("{}", task.result.as_deref().unwrap_or(""));
+    if let Some(v) = &task.verification {
+        println!("{:?} {}", v.verdict, v.support_score());
     }
+    Ok(())
 }
+```
 
-// Batch job: no polling, the server POSTs the task to your webhook when the run ends;
-// auto_share returns a public link to the run at creation.
-let run = agents.run_with_options(&agent.id, "Summarise ticket #4521", RunOptions {
-    webhook_url: Some("https://example.com/hooks/wauldo".into()),
-    auto_share: Some(true),
-    ..Default::default()
-}).await?;
-println!("{:?}", run.share_url);
+`task.result` is the answer, `verdict` says how far the sources back it (`Safe`, `Partial`, `Conflict`, `Unverified`, …) and `support_score()` goes from 0 to 1 and rises with the share of its claims that the sources support: 0 when they support none, up to 1 when they support all. With no document uploaded there is nothing to check against: the verdict is `Unverified` and the score is 0. An agent name is unique, so `create` works once per name: [Agents](#agents) below finds the agent again.
 
-// A wait that runs out is typed; the task keeps running on the server,
-// and waiting again with its id picks it up.
-match agents.wait_for_task(&run.task_id, std::time::Duration::from_secs(60), std::time::Duration::from_secs(2)).await {
-    Ok(task) => println!("{:?}", task.status),
-    Err(AgentsError::Timeout { task_id, last_status, .. }) => {
-        println!("{task_id} still {last_status:?}");
-        agents.wait_for_task(&task_id, DEFAULT_WAIT_TIMEOUT, std::time::Duration::from_secs(2)).await?;
-    }
-    Err(e) => return Err(e.into()),
+## Features
+
+- **Verified agent runs** — create an agent, run it, and get the answer with a verdict, a support score and the claims that were checked.
+- **Fact-check of any text** — send a text and its source; get a verdict, a recommended action, and the reason for each rejected claim.
+- **Answers from your documents** — upload text or files, ask a question, and read the answer with the passages it rests on, or a refusal when they do not hold the answer.
+- **Streaming, webhooks and human approval** — follow a run state by state, receive it on a webhook, or pause it until someone approves.
+- **OpenAI-compatible chat** — completions, streaming and a conversation helper on the same client.
+
+## Authentication
+
+| Key | Base URL | How it is sent | Clients |
+|---|---|---|---|
+| Direct API key | `https://api.wauldo.com` | `with_api_key`, sent as `Authorization: Bearer` | every client |
+| Legacy RapidAPI key | `https://smart-rag-api.p.rapidapi.com` | `with_header`: `X-RapidAPI-Key` and `X-RapidAPI-Host` | `HttpClient` only |
+
+```rust
+use wauldo::{AgentsClient, HttpClient, HttpConfig};
+
+fn clients() -> wauldo::Result<()> {
+    // RapidAPI key: the RapidAPI host and its two headers.
+    let _client = HttpClient::new(
+        HttpConfig::new("https://smart-rag-api.p.rapidapi.com")
+            .with_header("X-RapidAPI-Key", "YOUR_RAPIDAPI_KEY")
+            .with_header("X-RapidAPI-Host", "smart-rag-api.p.rapidapi.com"),
+    )?;
+    // Direct API key: the same key for every client.
+    let _client = HttpClient::new(HttpConfig::new("https://api.wauldo.com").with_api_key("YOUR_API_KEY"))?;
+    let _agents = AgentsClient::new("https://api.wauldo.com").with_api_key("YOUR_API_KEY");
+    Ok(())
 }
+```
 
-// Human approval: pause a task, then approve (it runs again) or reject (cancelled).
-// The reason is stored with the decision (task.decisions). A task left paused 7 days
-// without a decision is cancelled; resume_task() runs it again as a new task.
-agents.pause_task(&run.task_id, Some("check the refund amount")).await?;
-agents.approve_task(&run.task_id, None).await?; // or reject_task
+A direct key works on `api.wauldo.com`; a legacy RapidAPI key works on the RapidAPI host only. Every client takes its base URL explicitly (`HttpConfig::localhost()` is the local server at `http://localhost:3000`). Plans and limits are on the [pricing page](https://wauldo.com/pricing).
 
-// A failed task is not an error: its `error` is "code: message", parsed by error_info().
-if let Some(info) = task.error_info() {
-    match info.code() {
-        Some(TaskErrorInfo::INVALID_PRESET | TaskErrorInfo::INVALID_AGENT_CONFIG) => {
-            eprintln!("Fix the agent: {}", info.message)
+`AgentsClient`, `MemoryClient`, `WorkflowsClient` and `HistoryClient` also take `with_tenant` for legacy `tig_live_` credentials. For a managed `wld_live_` key, the SDK omits that override and the server derives the account from the key. `POST /v1/embeddings` is not available to managed client keys; the Rust client returns `Error::Server` with code 403 before sending that request.
+
+With a direct key, `client.get_usage().await` (`GET /v1/usage`) reports the account's requests this month (`used`, `limit`, `remaining`) and, on the free plans, today (`daily_used`, `daily_limit`, `daily_remaining`). `limit` is `None` on an unmetered plan.
+
+## Usage
+
+### Agents
+
+```rust
+use wauldo::{AgentsClient, CreateAgentRequest, RunOptions, DEFAULT_WAIT_TIMEOUT};
+
+async fn agents_demo(agents: &AgentsClient) -> wauldo::Result<()> {
+    // An agent name is unique: create the agent once, then find it again by name.
+    let existing = agents.list(100, 0).await?.agents.into_iter().find(|a| a.name == "support-bot");
+    let agent = match existing {
+        Some(agent) => agent,
+        None => {
+            agents
+                .create(CreateAgentRequest {
+                    name: "support-bot".into(),
+                    wauldo_toml: "[agent]\nname = \"support-bot\"\n[model]\nprovider = \"openrouter\"\nname = \"auto\"".into(),
+                    description: "Answers questions about the return policy".into(),
+                    preset: Some("general_task".into()),
+                    ..Default::default()
+                })
+                .await?
         }
-        _ => { agents.resume_task(&task.task_id).await?; } // transient: run it again later
+    };
+
+    let task = agents
+        .run_and_wait(&agent.id, "Can I return a shirt 30 days after purchase?", RunOptions::default(), DEFAULT_WAIT_TIMEOUT)
+        .await?;
+    println!("{:?} {}", task.status, task.result.as_deref().unwrap_or(""));
+    if let Some(v) = &task.verification {
+        println!("{:?} {} {}", v.verdict, v.support_score(), v.message.as_deref().unwrap_or(""));
+        for claim in &v.claims {
+            println!("{} {}", claim.supported, claim.text);
+        }
     }
+    Ok(())
 }
 ```
 
-| Code | Meaning | What to do |
+`run_and_wait` is one call: the server holds the response while the run completes, so a quick run comes back verified in a single round-trip. The verdicts are the variants of `Verdict`: `Safe`, `Partial`, `Uncertain`, `Conflict`, `Block`, `Unverified` and `InsufficientClaims` (`Unknown` for a verdict added after this version); `message` gives the context when the verdict is not `Safe`. `preset` names the built-in workflow the agent follows (`general_task` is the default), and `custom_preset` takes an inline workflow instead. `create` returns `AgentsError::Status` when the name is already taken.
+
+To follow a run while it executes, start it with `run` and stream its states:
+
+```rust
+use futures::StreamExt;
+use wauldo::AgentsClient;
+
+async fn follow(agents: &AgentsClient, agent_id: &str) -> wauldo::Result<()> {
+    let run = agents.run(agent_id, "Can I return a shirt 30 days after purchase?", None).await?;
+    let stream = agents.stream_task(&run.task_id).await?;
+    futures::pin_mut!(stream);
+    while let Some(event) = stream.next().await {
+        let event = event?;
+        println!("{} {} ms", event.state_name, event.duration_ms);
+        if let Some(end) = event.terminal_payload() {
+            // the last event carries the result and the verification
+            println!("{}", end.result.unwrap_or_default());
+        }
+    }
+    Ok(())
+}
+```
+
+An event named `STREAM_LAGGED` is a notice, not a state: the stream fell behind, the run goes on, and the terminal event still comes. The samples use the `futures` crate for `StreamExt` (`cargo add futures`).
+
+<details>
+<summary>Webhooks, sharing and timeouts</summary>
+
+```rust
+use std::time::Duration;
+use wauldo::{AgentsClient, AgentsError, RunOptions, DEFAULT_WAIT_TIMEOUT};
+
+async fn batch(agents: &AgentsClient, agent_id: &str) -> wauldo::Result<()> {
+    // No polling: the server POSTs the task to your URL when the run ends.
+    let run = agents
+        .run_with_options(agent_id, "Can I return a shirt 30 days after purchase?", RunOptions {
+            webhook_url: Some("https://example.com/hooks/wauldo".into()),
+            auto_share: Some(true), // also publish the run: a public link comes back with it
+            ..Default::default()
+        })
+        .await?;
+    println!("{:?}", run.share_url);
+
+    // Waiting has a limit; the task keeps running past it.
+    match agents.wait_for_task(&run.task_id, Duration::from_secs(60), Duration::from_secs(2)).await {
+        Ok(task) => println!("{:?}", task.status),
+        Err(AgentsError::Timeout { task_id, last_status, .. }) => {
+            println!("{task_id} is still {last_status:?}");
+            agents.wait_for_task(&task_id, DEFAULT_WAIT_TIMEOUT, Duration::from_secs(2)).await?; // keep waiting
+        }
+        Err(e) => return Err(e.into()),
+    }
+    Ok(())
+}
+```
+
+The webhook URL must be a public `http(s)` address. A shared link expires 30 days after it is published; `unshare_task` withdraws it earlier. For a long run, pass a longer timeout than `DEFAULT_WAIT_TIMEOUT` (360 s), stream it, or use a webhook.
+
+</details>
+
+<details>
+<summary>Human approval</summary>
+
+```rust
+use std::time::Duration;
+use wauldo::{AgentsClient, DEFAULT_WAIT_TIMEOUT};
+
+async fn approve(agents: &AgentsClient, agent_id: &str) -> wauldo::Result<()> {
+    let run = agents.run(agent_id, "Can I return a shirt 30 days after purchase?", None).await?;
+    agents.pause_task(&run.task_id, Some("check the answer before it is sent")).await?;
+    agents.approve_task(&run.task_id, None).await?; // it runs again; reject_task cancels it
+    let task = agents.wait_for_task(&run.task_id, DEFAULT_WAIT_TIMEOUT, Duration::from_secs(2)).await?;
+    for decision in &task.decisions {
+        println!("{} {:?}", decision.action, decision.reason);
+    }
+    Ok(())
+}
+```
+
+`wait_for_task` and `run_and_wait` return as soon as a task is paused (`TaskStatus::PausedForApproval`). A task left paused 7 days without a decision is cancelled.
+
+</details>
+
+<details>
+<summary>Failed tasks and error codes</summary>
+
+```rust
+use wauldo::{AgentsClient, Task, TaskErrorInfo};
+
+async fn handle_failure(agents: &AgentsClient, task: &Task) -> wauldo::Result<()> {
+    // A failed task is not an error: its error is "code: message", parsed for you.
+    if let Some(info) = task.error_info() {
+        match info.code() {
+            Some(TaskErrorInfo::INVALID_PRESET | TaskErrorInfo::INVALID_AGENT_CONFIG) => {
+                eprintln!("Fix the agent: {}", info.message)
+            }
+            _ => {
+                // any other code, known or new: transient
+                agents.resume_task(&task.task_id).await?; // run it again, as a new task
+            }
+        }
+    }
+    Ok(())
+}
+```
+
+| `info.code()` | Meaning | What to do |
 |---|---|---|
 | `invalid_preset` | The agent names a workflow preset that does not exist | Fix the agent |
 | `invalid_agent_config` | The agent's inline workflow could not be loaded | Fix the agent |
+| `input_too_large` | The request is too large for the model | Shorten the prompt or use fewer or smaller documents |
 | `rate_limited` | The model service is saturated | Retry in a few minutes |
 | `timeout` | The run did not finish within its time limit | Retry, or simplify the request |
 | `model_unavailable` | The model service is temporarily unavailable | Retry later |
 | `run_failed` | The run failed for another reason | Retry later |
 
-New codes may be added: handle an unknown one like `run_failed`. An error that
-does not start with a code (a task cancelled after 7 days without an approval
-decision) has `code` set to `None` and the whole error in `message`.
+New codes may be added: handle an unknown one like `run_failed`. An error that does not start with a code (a task cancelled after 7 days without an approval decision) has `code()` set to `None` and the whole error in `message`.
 
-`CreateAgentRequest::custom_preset` takes an inline workflow at creation, used from the agent's first run.
+</details>
 
-### Chat (OpenAI-compatible)
+### Fact-check any text
 
 ```rust
-use wauldo::{ChatRequest, ChatMessage};
+use wauldo::HttpClient;
 
-let req = ChatRequest::new("auto", vec![ChatMessage::user("Explain ownership in Rust")]);
-let resp = client.chat(req).await?;
-println!("{}", resp.content());
-```
-
-### Streaming
-
-```rust
-let req = ChatRequest::new("auto", vec![ChatMessage::user("Hello!")]);
-let mut rx = client.chat_stream(req).await?;
-while let Some(chunk) = rx.recv().await {
-    print!("{}", chunk.unwrap_or_default());
+async fn check(client: &HttpClient) -> wauldo::Result<()> {
+    let result = client
+        .fact_check(
+            "Returns are accepted within 60 days.",
+            "Returns are accepted within 14 days of purchase.",
+            None, // mode: "lexical" (default), "hybrid" or "semantic"
+            None, // query
+            None, // relevance mode
+        )
+        .await?;
+    println!("{} {}", result.verdict, result.action); // rejected block
+    println!("{}/{} claims supported", result.supported_claims, result.total_claims);
+    for claim in &result.claims {
+        println!("{} {:?} - {}", claim.verdict, claim.reason, claim.text);
+    }
+    Ok(())
 }
 ```
 
-### Conversation
+`verdict` is `verified`, `weak` or `rejected`; `action` is `allow`, `review` or `block`. The default mode, `lexical`, is the fastest: it accepts a claim on its wording, and a meaning check can still reject it, never accept it; `hybrid` and `semantic` also accept on meaning. `guard` is an alias of `fact_check`.
+
+Pass the user's question as `query` to also learn whether the text answers it. A text can be fully verified and still off-topic: `relevance` never changes the factual verdict. Read it through its `verdict`, not through the raw `score`.
 
 ```rust
-let mut conv = client.conversation()
-    .with_system("You are an expert on Rust programming.")
-    .with_model("auto");
-let reply = conv.say("What is the borrow checker?").await?;
-let follow_up = conv.say("Give me an example").await?;
-```
+use wauldo::HttpClient;
 
----
-
-## Features
-
-- **Pre-generation fact extraction** — numbers, dates, limits injected as constraints
-- **Post-generation grounding check** — every answer verified against sources
-- **Guard API** — verify any claim against any source (3 modes: lexical, hybrid, semantic)
-- **Native PDF/DOCX upload** — server-side extraction with quality scoring
-- **Smart model routing** — auto-selects cheapest model that meets quality
-- **OpenAI-compatible** — swap your `base_url`, keep your existing code
-- **Type-safe** — full Rust type system, no unwrap in production
-
----
-
-## Error Handling
-
-```rust
-use wauldo::Error;
-
-match client.chat(req).await {
-    Ok(resp) => println!("{}", resp.content()),
-    Err(Error::Server { code, message, .. }) => eprintln!("Server error [{}]: {}", code, message),
-    Err(Error::Connection(msg)) => eprintln!("Connection failed: {}", msg),
-    Err(Error::Timeout(msg)) => eprintln!("Timeout: {}", msg),
-    Err(e) => eprintln!("Other error: {}", e),
+async fn relevance(client: &HttpClient) -> wauldo::Result<()> {
+    let result = client
+        .fact_check(
+            "Returns are accepted within 14 days of purchase.",
+            "Returns are accepted within 14 days of purchase.",
+            None,
+            Some("Can I return a shirt 30 days after purchase?"),
+            None,
+        )
+        .await?;
+    println!("{}", result.verdict); // verified
+    match &result.relevance {
+        Some(relevance) => println!("{}", relevance.verdict), // relevant | partial | off_topic
+        None => println!("{:?}", result.relevance_warning),   // why it could not be computed
+    }
+    Ok(())
 }
 ```
 
-`AgentsClient`, `MemoryClient` and `WorkflowsClient` return `AgentsError`, whose
-`Status { status, body }` carries the HTTP status and the server's body. It
-converts into `wauldo::Error` (`Status` becomes `Error::Server` with the HTTP
-status as `code`), so `?` works in a function that returns `wauldo::Result`:
+### Answers from your documents
 
 ```rust
-async fn latest(agents: &AgentsClient, task_id: &str) -> wauldo::Result<Task> {
-    Ok(agents.get_task(task_id).await?) // a 401 arrives as Error::Server { code: 401, .. }
+use wauldo::HttpClient;
+
+async fn documents(client: &HttpClient) -> wauldo::Result<()> {
+    let doc = client
+        .rag_upload("Returns are accepted within 14 days of purchase.", Some("returns-policy.txt".into()))
+        .await?;
+    println!("{} {}", doc.document_id, doc.chunks_count);
+
+    let result = client.rag_query("What is the refund policy?", None).await?;
+    println!("{}", result.answer);
+    println!("{:?} {:?}", result.grounded(), result.confidence());
+    for source in &result.sources {
+        println!("{:.2} {}", source.score, source.content);
+    }
+    Ok(())
 }
 ```
 
----
+When the passages do not hold the answer, `answer` says that the documents lack the evidence instead of guessing. `grounded()` says whether the answer rests on the retrieved passages, and `confidence()` is the estimate, from 0 to 1, that those passages answer the question; both are `Option` (`None` when the server sent no audit), and `result.audit` holds the rest of the audit trail. A file (PDF, DOCX, image or text, 10 MB at most) goes through `client.upload_file("returns-policy.pdf", Some("Returns policy".into()), None)`: the server extracts its text. The server replaces the personal data it detects (emails, phone numbers, card numbers, IBANs, social security numbers) with placeholders before indexing; set `pii_policy: Some(PiiPolicy::Keep)` in `UploadFileOptions` (or in `RagUploadOptions`, with `rag_upload_with_options`) to store the text as sent.
 
-## RapidAPI
-
-Keys from the free RapidAPI plan work on the RapidAPI host, not on `api.wauldo.com` (Enterprise keys):
+### Chat and streaming
 
 ```rust
-let config = HttpConfig::new("https://smart-rag-api.p.rapidapi.com")
-    .with_header("X-RapidAPI-Key", "YOUR_RAPIDAPI_KEY")
-    .with_header("X-RapidAPI-Host", "smart-rag-api.p.rapidapi.com");
-let client = HttpClient::new(config)?;
+use wauldo::{ChatMessage, ChatRequest, HttpClient};
+
+async fn chat(client: &HttpClient) -> wauldo::Result<()> {
+    let request = ChatRequest::new("auto", vec![ChatMessage::user("Write a one-line greeting for a support chat.")]);
+    println!("{}", client.chat(request.clone()).await?.content());
+
+    let mut rx = client.chat_stream(request).await?;
+    while let Some(chunk) = rx.recv().await {
+        print!("{}", chunk?);
+    }
+
+    let mut conversation = client.conversation().with_system("Answer in one short sentence.").with_model("auto");
+    println!("{}", conversation.say("Write a one-line greeting for a support chat.").await?);
+    println!("{}", conversation.say("Make it more formal.").await?); // the history is sent with each turn
+    Ok(())
+}
 ```
 
-Free tier (500 verifications/month): [RapidAPI](https://rapidapi.com/binnewzzin/api/smart-rag-api)
+`client.chat(request)` returns the whole `ChatResponse` and `client.list_models()` the available models. A `ChatResponse` has no verification field: to check a reply, pass its text to `fact_check` with the source it should rest on.
 
----
+### More clients
 
-[Website](https://wauldo.com) | [Docs](https://wauldo.com/docs) | [Demo](https://wauldo.com/demo) | [Benchmarks](https://wauldo.com/benchmarks)
+`WorkflowsClient` and `MockHttpClient` are imported from `wauldo`, `MemoryClient` from `wauldo::memory` and `HistoryClient` from `wauldo::history`. `MemoryClient`, `WorkflowsClient` and `HistoryClient` are built like `AgentsClient` (`new(base_url).with_api_key(...)`, `with_tenant`), and `MockHttpClient::new()` takes no URL; the [docs](https://wauldo.com/docs) describe the memory and workflow endpoints.
+
+| Client | What it covers |
+|---|---|
+| `MemoryClient` | Key-value memory by namespace: `set`, `get`, `list`, `search`, `delete` |
+| `WorkflowsClient` | State-machine workflows: `create`, `start_run`, `wait_for_run` |
+| `HistoryClient` | The log of finished tasks: `list`, `export` (CSV, JSONL or JSON), `delete_task` |
+| `MockHttpClient` | A stand-in for `HttpClient` in tests: fixed chat, embedding and document responses, no server |
+
+### Language-specific notes
+
+- The clients are async and run on tokio; HTTPS goes through rustls (no OpenSSL). `HttpClient` and `AgentsClient` are cheap to clone and keep their connections open between calls.
+- Responses are typed structs (`GuardResponse`, `RagQueryResponse`, `Task`, `TaskVerification`, …) with the API's field names; enums such as `Verdict` and `TaskStatus` keep an `Unknown` fallback for values added later.
+- The full API reference is on [docs.rs](https://docs.rs/wauldo).
+- `AgentsClient` (plural) runs deployed agents over the API. `AgentClient` is different: it talks to a local MCP server.
+
+## Error handling
+
+| Type | Returned when | Also carries |
+|---|---|---|
+| `wauldo::Error` | Any `HttpClient` call fails; the error of `wauldo::Result` | variants below |
+| `Error::Server` | An HTTP error status other than 429 | `code` (the status), `message` |
+| `Error::RateLimit` | The final HTTP 429 after retries | `RateLimitInfo { retry_after, limit, remaining, reset_at }` |
+| `Error::Connection` | The server could not be reached | the message |
+| `Error::Timeout` | A request timed out | the message |
+| `Error::Validation` | An argument was refused before anything was sent | `field` |
+| `AgentsError` | `AgentsClient`, `MemoryClient`, `WorkflowsClient` or `HistoryClient` failed | `Status { status, body }`, `RateLimit { body, info }`, `Timeout { task_id, last_status, .. }`, `Http`, … |
+
+`AgentsError` converts into `wauldo::Error` (`Status` becomes `Error::Server`, `RateLimit` becomes `Error::RateLimit` with `RateLimitInfo`), so `?` works in a function that returns `wauldo::Result`. Match on `AgentsError` when you need the server's body or the task of a timed-out wait:
+
+```rust
+use wauldo::{AgentsClient, AgentsError, RunOptions, DEFAULT_WAIT_TIMEOUT};
+
+async fn run_once(agents: &AgentsClient) -> Result<(), AgentsError> {
+    match agents
+        .run_and_wait("YOUR_AGENT_ID", "Can I return a shirt 30 days after purchase?", RunOptions::default(), DEFAULT_WAIT_TIMEOUT)
+        .await
+    {
+        Ok(task) => println!("{:?}", task.status),
+        Err(AgentsError::RateLimit { body, info }) => eprintln!("retry after {:?}: {body}", info.retry_after),
+        Err(AgentsError::Status { status, body }) => eprintln!("{status} {body}"), // other HTTP errors
+        Err(AgentsError::Timeout { task_id, .. }) => println!("{task_id} is still running: keep waiting"),
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+```
+
+A failed task is not an error: read `task.error_info()` (see "Failed tasks and error codes" under [Agents](#agents)).
+
+**Retries.** `AgentsClient` retries up to 3 times (`with_max_retries`): a 429 or 503 on any call, and a 500, 502, 504 or connection failure on a `GET` only, so a `POST` is never replayed after a 500, 502 or 504 and an agent never runs twice. `Retry-After` is honoured, timeouts are not retried, and `with_max_retries(0)` turns retries off. `HttpClient` retries up to 3 times (`HttpConfig::max_retries`) on a 429, 500, 502, 503, 504, connection failure or timeout, whatever the method, and honours `Retry-After`; `chat_stream` is not retried. `MemoryClient`, `WorkflowsClient` and `HistoryClient` do not retry.
+
+**Timeouts.** A request has 120 seconds on `HttpClient` (`HttpConfig::with_timeout`, in seconds), `AgentsClient` and `WorkflowsClient`, and 60 seconds on `MemoryClient` and `HistoryClient`; only `HttpClient` lets you change it. For one call, `chat_with_timeout`, `rag_upload_with_timeout` and the `timeout_ms` of `RagUploadOptions` and `UploadFileOptions` take a timeout in milliseconds. `chat_stream` has no total timeout: it ends with `Error::Timeout` after 45 seconds without data. `run_and_wait` and `wait_for_task` take their wait as a `Duration` (`DEFAULT_WAIT_TIMEOUT` is 360 seconds), then return `AgentsError::Timeout` while the task keeps running.
+
+## Requirements and versioning
+
+[![Release workflow](https://img.shields.io/github/actions/workflow/status/wauldoai/wauldo-sdk-rust/publish.yml?style=flat-square&label=release&logo=github)](https://github.com/wauldoai/wauldo-sdk-rust/actions/workflows/publish.yml)
+
+- Rust 1.88 or later (`rust-version`), with tokio as the async runtime. The latest versions of some dependencies need 1.88, and a new project resolves those.
+- The crate is in its 0.x series: a minor version can carry a breaking change, and each one is marked in the [changelog](https://github.com/wauldoai/wauldo-sdk-rust/blob/main/CHANGELOG.md).
 
 ## Contributing
 
-PRs welcome. Check the [good first issues](https://github.com/wauldoai/wauldo-sdk-rust/labels/good%20first%20issue).
+Found a bug? Have a feature request? [Open an issue](https://github.com/wauldoai/wauldo-sdk-rust/issues).
+
+---
+
+## Related
+
+- **[wauldo.com](https://wauldo.com)** — the platform
+- **[wauldo.com/leaderboard](https://wauldo.com/leaderboard)** — public benchmark, each run listed with its date
+- **[wauldo-sdk-python](https://github.com/wauldoai/wauldo-sdk-python)** · **[wauldo-sdk-js](https://github.com/wauldoai/wauldo-sdk-js)** — the same API in Python and TypeScript
+- **[wauldo-leaderboard](https://github.com/wauldoai/wauldo-leaderboard)** — the benchmark runner, MIT
+
+---
 
 ## License
 
-MIT — see [LICENSE](./LICENSE)
+MIT — see [LICENSE](https://github.com/wauldoai/wauldo-sdk-rust/blob/main/LICENSE).
+
+<p align="center"><sub>Built by the Wauldo team. If it is useful to you, a star helps others find it.</sub></p>

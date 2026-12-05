@@ -125,7 +125,11 @@ impl HistoryClient {
                 h.insert("Authorization", val);
             }
         }
-        if let Some(t) = &self.tenant {
+        if let Some(t) = self
+            .tenant
+            .as_ref()
+            .filter(|_| !crate::http_config::is_managed_client_key(self.api_key.as_deref()))
+        {
             if let Ok(val) = t.parse() {
                 h.insert("x-rapidapi-user", val);
             }
@@ -176,12 +180,14 @@ impl HistoryClient {
             .send()
             .await?;
         let status = resp.status();
+        let headers = resp.headers().clone();
         let bytes = bounded_read(resp, MAX_RESPONSE_SIZE).await?;
         if !status.is_success() {
-            return Err(AgentsError::Status {
-                status: status.as_u16(),
-                body: String::from_utf8_lossy(&bytes).into_owned(),
-            });
+            return Err(AgentsError::from_http_response(
+                status.as_u16(),
+                String::from_utf8_lossy(&bytes).into_owned(),
+                &headers,
+            ));
         }
         Ok(serde_json::from_slice(&bytes)?)
     }
@@ -191,7 +197,8 @@ impl HistoryClient {
     /// then signals truncation via the body footer (CSV `# wauldo-
     /// history-export` line / JSONL `_export` object) and the
     /// `x-wauldo-truncated` header. Rate-limited per tenant to 5 / 60s
-    /// — a non-2xx response is surfaced as [`AgentsError::Status`]
+    /// — a non-2xx response is surfaced as [`AgentsError::RateLimit`] on 429
+    /// or [`AgentsError::Status`] for other status codes
     /// (HTTP 429 on cap).
     pub async fn export(&self, format: &str, opts: ListOptions) -> AgentsResult<String> {
         if !matches!(format, "csv" | "jsonl" | "json") {
@@ -209,12 +216,14 @@ impl HistoryClient {
             .send()
             .await?;
         let status = resp.status();
+        let headers = resp.headers().clone();
         let bytes = bounded_read(resp, MAX_RESPONSE_SIZE).await?;
         if !status.is_success() {
-            return Err(AgentsError::Status {
-                status: status.as_u16(),
-                body: String::from_utf8_lossy(&bytes).into_owned(),
-            });
+            return Err(AgentsError::from_http_response(
+                status.as_u16(),
+                String::from_utf8_lossy(&bytes).into_owned(),
+                &headers,
+            ));
         }
         Ok(String::from_utf8(bytes).unwrap_or_default())
     }
@@ -238,15 +247,17 @@ impl HistoryClient {
             .send()
             .await?;
         let status = resp.status();
+        let headers = resp.headers().clone();
         let bytes = bounded_read(resp, MAX_RESPONSE_SIZE).await?;
         if status == StatusCode::NO_CONTENT || bytes.is_empty() {
             return Ok(0);
         }
         if !status.is_success() {
-            return Err(AgentsError::Status {
-                status: status.as_u16(),
-                body: String::from_utf8_lossy(&bytes).into_owned(),
-            });
+            return Err(AgentsError::from_http_response(
+                status.as_u16(),
+                String::from_utf8_lossy(&bytes).into_owned(),
+                &headers,
+            ));
         }
         let body: serde_json::Value = serde_json::from_slice(&bytes)?;
         Ok(body.get("deleted").and_then(|v| v.as_u64()).unwrap_or(0))

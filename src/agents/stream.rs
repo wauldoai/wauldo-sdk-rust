@@ -20,9 +20,10 @@ pub const STREAM_FALLBACK_TIMEOUT: Duration = Duration::from_secs(1800);
 /// it builds from the task when the stream could not deliver it.
 pub const ALREADY_FINISHED_CONDITION: &str = "Already finished";
 
-/// Connect timeout of the stream's client. It has no total timeout: a stream
-/// lives up to 30 minutes.
-pub(super) const STREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Connect timeout of the streaming clients (`stream_task` here, and
+/// `HttpClient::chat_stream`). They have no total timeout: a stream lives up
+/// to 30 minutes.
+pub(crate) const STREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Longest [`AgentsClient::stream_task`] waits on the open stream without a
 /// byte (the headers, then each read) before treating it as cut. The server
@@ -133,11 +134,13 @@ impl AgentsClient {
             return Ok(None);
         }
         if !status.is_success() {
+            let response_headers = resp.headers().clone();
             let body = resp.text().await.unwrap_or_default();
-            return Err(AgentsError::Status {
-                status: status.as_u16(),
+            return Err(AgentsError::from_http_response(
+                status.as_u16(),
                 body,
-            });
+                &response_headers,
+            ));
         }
         Ok(Some(resp))
     }
@@ -192,7 +195,8 @@ impl AgentsClient {
 /// connection, timeout): worth reading the task again.
 fn is_transient(err: &AgentsError) -> bool {
     match err {
-        AgentsError::Status { status, .. } => *status == 429 || *status >= 500,
+        AgentsError::Status { status, .. } => *status >= 500,
+        AgentsError::RateLimit { .. } => true,
         AgentsError::Http(_) => true,
         _ => false,
     }

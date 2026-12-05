@@ -43,6 +43,7 @@ mod verification;
 pub use client::AgentsClient;
 pub use client::{RETRY_STATUSES, RETRY_STATUSES_IDEMPOTENT};
 pub use hitl::{HitlResponse, TaskDecision, MAX_HITL_REASON_CHARS, PAUSED_EXPIRED_ERROR};
+pub(crate) use stream::STREAM_CONNECT_TIMEOUT;
 pub use stream::{ALREADY_FINISHED_CONDITION, STREAM_FALLBACK_TIMEOUT, STREAM_IDLE_TIMEOUT};
 pub use task_error::TaskErrorInfo;
 pub(crate) use types::bounded_read;
