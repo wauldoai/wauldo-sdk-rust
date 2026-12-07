@@ -103,6 +103,21 @@ impl HttpClient {
         self.get("/v1/usage").await
     }
 
+    /// This month's requests of each account of an organization -- GET /v1/org/usage.
+    /// With a member account's Wauldo Studio API key (`wld_live_`), pass `None`: the
+    /// server reads that account's organization. The API operator's admin credential
+    /// passes `Some(org_id)` (HTTP 400 with `None`). Any other credential, or another
+    /// organization's id, gets HTTP 403.
+    pub async fn get_org_usage(&self, org_id: Option<&str>) -> Result<OrgUsageResponse> {
+        match org_id {
+            None => self.get("/v1/org/usage").await,
+            Some(id) => {
+                let path = format!("/v1/org/usage?org_id={}", crate::history::urlencode(id));
+                self.get(&path).await
+            }
+        }
+    }
+
     /// Chat completion (non-streaming) -- POST /v1/chat/completions
     pub async fn chat(&self, request: ChatRequest) -> Result<ChatResponse> {
         if request.messages.is_empty() {
@@ -290,13 +305,17 @@ impl HttpClient {
         self.rag_query_with_options(query, options).await
     }
 
-    /// Query RAG with every option -- POST /v1/query: `top_k`, `debug` and
-    /// `quality_mode` (`"fast"`, `"balanced"` or `"premium"`).
+    /// Query RAG with every option -- POST /v1/query: `top_k`, `debug`,
+    /// `quality_mode` (`"fast"`, `"balanced"` or `"premium"`) and
+    /// `document_ids`. An empty `document_ids`, or one naming more than
+    /// [`MAX_DOCUMENT_IDS`] documents, is an `Error::Validation` before any
+    /// request: leave it `None` to ask every document.
     pub async fn rag_query_with_options(
         &self,
         query: impl Into<String>,
         options: RagQueryOptions,
     ) -> Result<RagQueryResponse> {
+        check_document_ids(options.document_ids.as_deref())?;
         self.post("/v1/query", &rag_query_body(query.into(), options))
             .await
     }
@@ -455,6 +474,28 @@ fn rag_query_body(query: String, options: RagQueryOptions) -> RagQueryRequest {
         debug: options.debug.then_some(true),
         stream: None,
         quality_mode: options.quality_mode,
+        document_ids: options.document_ids,
+    }
+}
+
+/// Most documents one question may name.
+pub const MAX_DOCUMENT_IDS: usize = 100;
+
+/// An empty list is refused rather than read as "every document".
+fn check_document_ids(ids: Option<&[String]>) -> Result<()> {
+    match ids {
+        Some([]) => Err(Error::validation_field(
+            "document_ids is empty: leave it out to ask every document",
+            "document_ids",
+        )),
+        Some(ids) if ids.len() > MAX_DOCUMENT_IDS => Err(Error::validation_field(
+            format!(
+                "document_ids names {} documents, at most {MAX_DOCUMENT_IDS}",
+                ids.len()
+            ),
+            "document_ids",
+        )),
+        _ => Ok(()),
     }
 }
 
@@ -503,6 +544,7 @@ mod tests {
             top_k: Some(3),
             debug: true,
             quality_mode: Some("premium".into()),
+            ..Default::default()
         };
         let resp = client
             .rag_query_with_options("What are the payment terms?", options)
@@ -516,6 +558,57 @@ mod tests {
         let body = rag_query_body("q".into(), RagQueryOptions::default());
         let json = serde_json::to_value(&body).expect("serializes");
         assert_eq!(json, serde_json::json!({"query": "q"}));
+    }
+
+    #[tokio::test]
+    async fn rag_query_sends_document_ids_and_reads_the_echo() {
+        use wiremock::matchers::{body_partial_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/query"))
+            .and(body_partial_json(
+                serde_json::json!({"document_ids": ["t::a"]}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "answer": "a", "sources": [],
+                "audit": {"confidence": 0.9, "retrieval_path": "hybrid",
+                    "sources_evaluated": 1, "sources_used": 1, "best_score": 0.9,
+                    "grounded": true, "confidence_label": "high", "model": "m",
+                    "latency_ms": 5, "document_ids": ["t::a"]},
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = HttpClient::new(HttpConfig::new(server.uri())).unwrap();
+        let options = RagQueryOptions {
+            document_ids: Some(vec!["t::a".into()]),
+            ..Default::default()
+        };
+        let resp = client
+            .rag_query_with_options("q", options)
+            .await
+            .expect("query");
+        let echo = resp.audit.and_then(|a| a.document_ids);
+        assert_eq!(echo, Some(vec!["t::a".to_string()]));
+    }
+
+    #[tokio::test]
+    async fn rag_query_bad_document_ids_are_refused_before_sending() {
+        let many: Vec<String> = (0..=MAX_DOCUMENT_IDS).map(|i| format!("t::{i}")).collect();
+        for ids in [vec![], many] {
+            let options = RagQueryOptions {
+                document_ids: Some(ids),
+                ..Default::default()
+            };
+            // Port 1: a request that went out would be a connection error.
+            let err = HttpClient::new(HttpConfig::new("http://127.0.0.1:1"))
+                .unwrap()
+                .rag_query_with_options("q", options)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, Error::Validation { .. }), "got {err:?}");
+        }
     }
 
     #[tokio::test]

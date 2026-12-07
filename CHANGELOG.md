@@ -2,6 +2,17 @@
 
 All notable changes to the Wauldo Rust SDK.
 
+## [Unreleased]
+
+## [0.20.0] - 2026-12-07
+
+### Added
+- `RagQueryOptions::document_ids` for `rag_query_with_options`: ask only these documents (at most `MAX_DOCUMENT_IDS`, 100); `RagAuditInfo::document_ids` echoes them, `None` from a server that predates the filter (it searched every document). An empty list is an `Error::Validation`.
+- `HttpClient::get_org_usage(org_id: Option<&str>)` (`GET /v1/org/usage`), returning `OrgUsageResponse` and `OrgAccountUsage`: this month's requests of each account of an organization (`total_used`, `accounts[].used`). With a member account's Wauldo Studio API key, pass `None`; the API operator's admin credential passes `Some(org_id)`. `MockHttpClient::get_org_usage()` mirrors it.
+
+### Breaking
+- `RagQueryOptions`, `RagQueryRequest` and `RagAuditInfo` gain a public field, `document_ids`. A struct literal of `RagQueryOptions` compiles again with `..Default::default()`; one of `RagQueryRequest` or `RagAuditInfo` (as built for `MockHttpClient::with_rag_query`) must add `document_ids: None`.
+
 ## [0.19.0] - 2026-12-05
 
 ### Breaking

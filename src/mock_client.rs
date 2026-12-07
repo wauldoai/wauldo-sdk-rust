@@ -123,6 +123,22 @@ impl MockHttpClient {
         })
     }
 
+    /// A mocked organization report: one member account that has sent no request.
+    pub async fn get_org_usage(&self, org_id: Option<&str>) -> Result<OrgUsageResponse> {
+        Ok(OrgUsageResponse {
+            org_id: org_id.unwrap_or("org-mock").into(),
+            org_name: "Mock Org".into(),
+            tier: "free".into(),
+            period_start: "2026-01-01T00:00:00Z".into(),
+            period_end: "2026-02-01T00:00:00Z".into(),
+            total_used: 0,
+            accounts: vec![OrgAccountUsage {
+                account_id: "acct-mock".into(),
+                used: 0,
+            }],
+        })
+    }
+
     /// Chat completion (mocked, non-streaming) -- ignores the request body
     ///
     /// # Example

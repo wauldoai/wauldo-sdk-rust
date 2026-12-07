@@ -147,6 +147,8 @@ A direct key works on `api.wauldo.com`; a legacy RapidAPI key works on the Rapid
 
 With a direct key, `client.get_usage().await` (`GET /v1/usage`) reports the account's requests this month (`used`, `limit`, `remaining`) and, on the free plans, today (`daily_used`, `daily_limit`, `daily_remaining`). `limit` is `None` on an unmetered plan.
 
+If the account belongs to an organization, `client.get_org_usage(None).await` (`GET /v1/org/usage`) reports this month's requests of each member account (`total_used`, `accounts[].used`). The API operator's admin credential names the organization instead: `client.get_org_usage(Some("org-id")).await` (without it, HTTP 400). A key of an account outside the organization, or naming another organization, gets HTTP 403.
+
 ## Usage
 
 ### Agents
@@ -378,7 +380,7 @@ async fn documents(client: &HttpClient) -> wauldo::Result<()> {
 }
 ```
 
-When the passages do not hold the answer, `answer` says that the documents lack the evidence instead of guessing. `grounded()` says whether the answer rests on the retrieved passages, and `confidence()` is the estimate, from 0 to 1, that those passages answer the question; both are `Option` (`None` when the server sent no audit), and `result.audit` holds the rest of the audit trail. A file (PDF, DOCX, image or text, 10 MB at most) goes through `client.upload_file("returns-policy.pdf", Some("Returns policy".into()), None)`: the server extracts its text. The server replaces the personal data it detects (emails, phone numbers, card numbers, IBANs, social security numbers) with placeholders before indexing; set `pii_policy: Some(PiiPolicy::Keep)` in `UploadFileOptions` (or in `RagUploadOptions`, with `rag_upload_with_options`) to store the text as sent.
+When the passages do not hold the answer, `answer` says that the documents lack the evidence instead of guessing. `grounded()` says whether the answer rests on the retrieved passages, and `confidence()` is the estimate, from 0 to 1, that those passages answer the question; both are `Option` (`None` when the server sent no audit), and `result.audit` holds the rest of the audit trail. A file (PDF, DOCX, image or text, 10 MB at most) goes through `client.upload_file("returns-policy.pdf", Some("Returns policy".into()), None)`: the server extracts its text. The server replaces the personal data it detects (emails, phone numbers, card numbers, IBANs, social security numbers) with placeholders before indexing; set `pii_policy: Some(PiiPolicy::Keep)` in `UploadFileOptions` (or in `RagUploadOptions`, with `rag_upload_with_options`) to store the text as sent. To ask only some documents, set `document_ids: Some(vec![doc.document_id])` in `RagQueryOptions` and call `rag_query_with_options`; `audit.document_ids` echoes them.
 
 ### Chat and streaming
 

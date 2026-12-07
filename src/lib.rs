@@ -68,7 +68,7 @@ pub mod workflows;
 pub use client::AgentClient;
 pub use conversation::Conversation;
 pub use error::{Error, RateLimitInfo, Result};
-pub use http_client::HttpClient;
+pub use http_client::{HttpClient, MAX_DOCUMENT_IDS};
 pub use http_config::HttpConfig;
 pub use http_types::*;
 pub use mock_client::MockHttpClient;

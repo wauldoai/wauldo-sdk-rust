@@ -268,7 +268,7 @@ impl HistoryClient {
 /// audit-log query params we accept (UUIDs, ISO-style strings, opaque
 /// base64 cursors). Avoids pulling a percent-encoding crate just for
 /// this one helper.
-fn urlencode(s: &str) -> String {
+pub(crate) fn urlencode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         match b {

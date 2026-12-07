@@ -113,6 +113,26 @@ pub struct UsageResponse {
     pub daily_reset_at: Option<String>,
 }
 
+/// One member account's requests this month (the counter its quota is enforced on).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrgAccountUsage {
+    pub account_id: String,
+    pub used: u64,
+}
+
+/// Response from `GET /v1/org/usage`: this month's requests of each account of an
+/// organization. `tier` is the organization's label, not its accounts' plans.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrgUsageResponse {
+    pub org_id: String,
+    pub org_name: String,
+    pub tier: String,
+    pub period_start: String,
+    pub period_end: String,
+    pub total_used: u64,
+    pub accounts: Vec<OrgAccountUsage>,
+}
+
 // ── Models ──────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -222,6 +242,9 @@ pub struct RagQueryRequest {
     /// Quality mode: "fast", "balanced", "premium"
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quality_mode: Option<String>,
+    /// Ask only these documents; `None`: every document.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_ids: Option<Vec<String>>,
 }
 
 /// Options for [`crate::HttpClient::rag_query_with_options`].
@@ -233,6 +256,11 @@ pub struct RagQueryOptions {
     pub debug: bool,
     /// `"fast"`, `"balanced"` or `"premium"`; `None`: the server default.
     pub quality_mode: Option<String>,
+    /// Ask only these documents (the ids `rag_upload` and `upload_file`
+    /// return, at most 100); `None`: every document. The answer's
+    /// `audit.document_ids` echoes them: a server that predates the filter
+    /// echoes nothing and searched every document.
+    pub document_ids: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -285,6 +313,10 @@ pub struct RagAuditInfo {
     pub candidates_after_score: Option<usize>,
     #[serde(default)]
     pub query_type: Option<String>,
+    /// The documents the question was asked of (`document_ids`); `None` when
+    /// every document was, or when the server predates the filter.
+    #[serde(default)]
+    pub document_ids: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

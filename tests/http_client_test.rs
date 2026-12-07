@@ -566,3 +566,65 @@ async fn test_embeddings_refused_locally_for_a_client_key() {
         other => panic!("expected a 403 server error, got {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn test_get_org_usage_reads_the_member_org_without_org_id() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/org/usage"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "org_id": "acme", "org_name": "Acme", "tier": "pro",
+            "period_start": "2026-12-01T00:00:00Z",
+            "period_end": "2027-01-01T00:00:00Z",
+            "total_used": 15,
+            "accounts": [
+                {"account_id": "acct-a", "used": 12},
+                {"account_id": "acct-b", "used": 3}
+            ]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let usage = client_for(&server, CLIENT_KEY)
+        .get_org_usage(None)
+        .await
+        .expect("org usage");
+    assert_eq!((usage.org_id.as_str(), usage.total_used), ("acme", 15));
+    let accounts: Vec<(&str, u64)> = usage
+        .accounts
+        .iter()
+        .map(|a| (a.account_id.as_str(), a.used))
+        .collect();
+    assert_eq!(accounts, vec![("acct-a", 12), ("acct-b", 3)]);
+    let requests = server.received_requests().await.expect("recorded");
+    assert_eq!(requests[0].url.query(), None);
+}
+
+#[tokio::test]
+async fn test_get_org_usage_encodes_the_admin_org_id() {
+    use wiremock::matchers::{path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(path("/v1/org/usage"))
+        .and(query_param("org_id", "acme corp&x=1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "org_id": "acme corp&x=1", "org_name": "Acme", "tier": "free",
+            "period_start": "a", "period_end": "b", "total_used": 0, "accounts": []
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let usage = client_for(&server, CLIENT_KEY)
+        .get_org_usage(Some("acme corp&x=1"))
+        .await
+        .expect("org usage");
+    assert_eq!(usage.org_id, "acme corp&x=1");
+    let requests = server.received_requests().await.expect("recorded");
+    assert_eq!(requests[0].url.query(), Some("org_id=acme%20corp%26x%3D1"));
+}
