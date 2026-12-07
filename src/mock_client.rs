@@ -241,7 +241,8 @@ impl MockHttpClient {
                 embedding: vec![0.1, 0.2, 0.3],
                 index: 0,
             }],
-            model: "mock-model".to_string(),
+            // Like the server: names what computed the vectors.
+            model: "wauldo-lexical-hash-v1".to_string(),
             usage: EmbeddingUsage {
                 prompt_tokens: 5,
                 total_tokens: 5,

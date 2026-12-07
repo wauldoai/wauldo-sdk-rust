@@ -26,11 +26,19 @@ pub struct UploadFileOptions {
 }
 
 /// Quality of the text extracted from the file (absent for images).
+///
+/// Two separate readings: `issues` names extraction defects found in the
+/// text, while `score` and the measurements under it describe the shape of
+/// the text, not how faithful the extraction is.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DocumentQuality {
-    /// Composite score, 0.0-1.0.
+    /// Shape of the text, 0.0-1.0 (line density, line length, words per
+    /// line, paragraphs). Not a measure of extraction fidelity: a clean CSV
+    /// or a short note scores low, a damaged text can score high.
     pub score: f32,
-    /// `"high"`, `"medium"` or `"low"`.
+    /// `"low"` when `issues` names a defect, `"high"` otherwise. A server
+    /// that predates `issues` cut it from `score` and may also send
+    /// `"medium"`.
     pub label: String,
     #[serde(default)]
     pub word_count: usize,
@@ -40,6 +48,13 @@ pub struct DocumentQuality {
     pub avg_line_length: f32,
     #[serde(default)]
     pub paragraph_count: usize,
+    /// Extraction defects found in the text: `"fragmented"` (words broken
+    /// into single letters), `"garbled"` (characters lost or misread).
+    /// `Some(vec![])` means none of these was found, not that the extraction
+    /// is faithful. `None` (field absent: an older server, or a score recorded
+    /// before defects were named) means unknown, never "no defect".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issues: Option<Vec<String>>,
 }
 
 /// Response of `POST /v1/upload-file`.
@@ -475,6 +490,29 @@ mod tests {
             matches!(file_at_limit, Err(Error::Validation { .. })),
             "{file_at_limit:?}"
         );
+    }
+
+    #[test]
+    fn test_document_quality_issues_distinguish_none_found_from_unknown() {
+        let parse = |extra: serde_json::Value| -> DocumentQuality {
+            let mut q = serde_json::json!({"score": 0.8, "label": "high", "word_count": 120});
+            if let (Some(q), Some(extra)) = (q.as_object_mut(), extra.as_object()) {
+                q.extend(extra.clone());
+            }
+            serde_json::from_value(q).expect("DocumentQuality")
+        };
+
+        let none_found = parse(serde_json::json!({"issues": []}));
+        assert_eq!(none_found.issues, Some(vec![]));
+
+        let fragmented = parse(serde_json::json!({"label": "low", "issues": ["fragmented"]}));
+        assert_eq!(fragmented.issues, Some(vec!["fragmented".to_string()]));
+        assert_eq!(fragmented.label, "low");
+
+        let unknown = parse(serde_json::json!({}));
+        assert_eq!(unknown.issues, None);
+        let reserialized = serde_json::to_value(&unknown).expect("serialize");
+        assert!(reserialized.get("issues").is_none(), "{reserialized}");
     }
 
     #[test]

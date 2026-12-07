@@ -628,3 +628,67 @@ async fn test_get_org_usage_encodes_the_admin_org_id() {
     let requests = server.received_requests().await.expect("recorded");
     assert_eq!(requests[0].url.query(), Some("org_id=acme%20corp%26x%3D1"));
 }
+
+// ============================================================================
+// orchestrate_parallel reads the route's event stream
+// ============================================================================
+
+fn transition(state: &str, condition: &str, raw_output: &str, success: bool) -> serde_json::Value {
+    serde_json::json!({
+        "state_name": state, "to_state": null, "condition": condition,
+        "raw_output": raw_output, "validation_notes": [], "timestamp": 1,
+        "success": success, "retry_count": 0
+    })
+}
+
+async fn parallel_server(events: &[serde_json::Value]) -> wiremock::MockServer {
+    use wiremock::matchers::{body_json, method, path};
+    let server = wiremock::MockServer::start().await;
+    let body: String = events.iter().map(|e| format!("data: {e}\n\n")).collect();
+    wiremock::Mock::given(method("POST"))
+        .and(path("/v1/orchestrator/parallel"))
+        .and(body_json(serde_json::json!({"prompt": "Review this"})))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(body),
+        )
+        .mount(&server)
+        .await;
+    server
+}
+
+#[tokio::test]
+async fn test_orchestrate_parallel_returns_the_done_event_output() {
+    let server = parallel_server(&[
+        transition("CacheCheck", "checking", "", true),
+        transition("Done", "complete", "the combined answer", true),
+    ])
+    .await;
+    let client = HttpClient::with_url(server.uri()).expect("client");
+    let response = client
+        .orchestrate_parallel("Review this")
+        .await
+        .expect("result");
+    assert_eq!(response.final_output, "the combined answer");
+}
+
+#[tokio::test]
+async fn test_orchestrate_parallel_error_event_and_cut_stream_are_errors() {
+    let failed =
+        parallel_server(&[transition("Error", "failed", "all providers failed", false)]).await;
+    let client = HttpClient::with_url(failed.uri()).expect("client");
+    let err = client
+        .orchestrate_parallel("Review this")
+        .await
+        .expect_err("error event");
+    assert!(err.to_string().contains("all providers failed"), "{err}");
+
+    let cut = parallel_server(&[transition("CacheCheck", "checking", "", true)]).await;
+    let client = HttpClient::with_url(cut.uri()).expect("client");
+    let err = client
+        .orchestrate_parallel("Review this")
+        .await
+        .expect_err("cut stream");
+    assert!(err.to_string().contains("ended before"), "{err}");
+}

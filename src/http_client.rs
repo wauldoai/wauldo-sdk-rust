@@ -6,7 +6,7 @@ use crate::error::{Error, RateLimitInfo, Result};
 use crate::http_config::{HttpConfig, STREAM_IDLE_TIMEOUT};
 use crate::http_types::*;
 use crate::retry::RetryConfig;
-use crate::sse_parser::parse_sse_stream;
+use crate::sse_parser::{parse_sse_stream, read_final_transition};
 use reqwest::header::{HeaderMap, AUTHORIZATION, CONTENT_TYPE};
 use tokio::sync::mpsc;
 
@@ -152,15 +152,33 @@ impl HttpClient {
     ) -> Result<mpsc::Receiver<Result<String>>> {
         let mut req = request;
         req.stream = Some(true);
+        let resp = self.open_stream("/v1/chat/completions", &req).await?;
+        let (tx, rx) = mpsc::channel(32);
+        tokio::spawn(async move {
+            if let Err(e) = parse_sse_stream(resp, tx).await {
+                tracing::error!("SSE stream error: {}", e);
+            }
+        });
+        Ok(rx)
+    }
+
+    /// POST `body` to `path` with the streaming client and hand back the open
+    /// response: connecting and the wait for headers are bounded, the body has
+    /// no total timeout.
+    async fn open_stream<B: serde::Serialize + ?Sized>(
+        &self,
+        path: &str,
+        body: &B,
+    ) -> Result<reqwest::Response> {
         if let Some(hook) = self.on_request {
-            hook("POST", "/v1/chat/completions");
+            hook("POST", path);
         }
-        let url = format!("{}/v1/chat/completions", self.base_url);
+        let url = format!("{}{}", self.base_url, path);
         let start = std::time::Instant::now();
         let resp = self
             .stream_client
             .post(&url)
-            .json(&req)
+            .json(body)
             .send()
             .await
             .map_err(|e| {
@@ -198,13 +216,7 @@ impl HttpClient {
         if let Some(hook) = self.on_response {
             hook(status, start.elapsed().as_millis() as u64);
         }
-        let (tx, rx) = mpsc::channel(32);
-        tokio::spawn(async move {
-            if let Err(e) = parse_sse_stream(resp, tx).await {
-                tracing::error!("SSE stream error: {}", e);
-            }
-        });
-        Ok(rx)
+        Ok(resp)
     }
 
     /// Generate embeddings -- POST /v1/embeddings
@@ -332,17 +344,22 @@ impl HttpClient {
     }
 
     /// Execute parallel swarm (all specialists) -- POST /v1/orchestrator/parallel
+    ///
+    /// The route answers a stream of state transitions (SSE): this reads it to
+    /// its terminal event and returns the run's output. `Error::Server` when
+    /// the run fails or the stream is cut before its result.
     pub async fn orchestrate_parallel(
         &self,
         prompt: impl Into<String>,
     ) -> Result<OrchestratorResponse> {
-        self.post(
-            "/v1/orchestrator/parallel",
-            &OrchestratorRequest {
-                prompt: prompt.into(),
-            },
-        )
-        .await
+        let request = OrchestratorRequest {
+            prompt: prompt.into(),
+        };
+        let resp = self
+            .open_stream("/v1/orchestrator/parallel", &request)
+            .await?;
+        let final_output = read_final_transition(resp).await?;
+        Ok(OrchestratorResponse { final_output })
     }
 
     /// Verify text claims against source context -- POST /v1/fact-check

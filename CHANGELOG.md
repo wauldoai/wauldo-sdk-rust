@@ -4,6 +4,21 @@ All notable changes to the Wauldo Rust SDK.
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-07
+
+### Added
+- `DocumentQuality::issues` (`Option<Vec<String>>`): extraction defects the server found in an uploaded file's text, `"fragmented"` (words broken into single letters) or `"garbled"` (characters lost or misread). `Some(vec![])` means none was found; `None`, from a server that predates the field, means unknown, never "no defect".
+
+### Changed
+- `DocumentQuality::label` is documented as the server now computes it: `"low"` when `issues` names a defect, `"high"` otherwise (`"medium"` only from an older server). `score` describes the shape of the text, not extraction fidelity.
+
+### Breaking
+- `DocumentQuality` gains a public field, `issues`: a struct literal of it must add `issues: None`.
+
+### Fixed
+- `HttpClient::orchestrate_parallel` reads the event stream `/v1/orchestrator/parallel` answers and returns the run's output; it used to parse that stream as one JSON document and fail on every call. A failed run or a stream cut before its result is an `Error::Server`.
+- `MockHttpClient::embeddings` reports `model: "wauldo-lexical-hash-v1"`, like the server, instead of echoing the requested model.
+
 ## [0.20.0] - 2026-12-07
 
 ### Added

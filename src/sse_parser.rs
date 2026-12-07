@@ -39,6 +39,64 @@ pub async fn parse_sse_stream(
     Ok(())
 }
 
+/// One state-transition event of an orchestrator stream: the run's output on
+/// the terminal `Done`, an error on the terminal `Error`, `None` for progress.
+pub(crate) fn transition_result(data: &str) -> Result<Option<String>> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(data) else {
+        let head: String = data.chars().take(100).collect();
+        tracing::warn!("Malformed SSE event skipped: {}", head);
+        return Ok(None);
+    };
+    let text = |key: &str| {
+        value
+            .get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    match value.get("state_name").and_then(|s| s.as_str()) {
+        Some("Done") => Ok(Some(text("raw_output"))),
+        Some("Error") => {
+            let message = [text("raw_output"), text("condition")]
+                .into_iter()
+                .find(|m| !m.is_empty())
+                .unwrap_or_else(|| "The orchestrator run failed".to_string());
+            Err(Error::Server {
+                code: 0,
+                message,
+                data: Some(value.clone()),
+            })
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Read an orchestrator stream to its terminal event and return the run's
+/// output. A stream that ends without `Done` or `Error` was cut: an error,
+/// not an empty result.
+pub(crate) async fn read_final_transition(resp: reqwest::Response) -> Result<String> {
+    use futures_util::StreamExt;
+    let mut stream = resp.bytes_stream();
+    let mut buf = Vec::<u8>::new();
+    while let Some(chunk) = stream.next().await {
+        let bytes = chunk.map_err(|e| read_error(&e))?;
+        buf.extend_from_slice(&bytes);
+        while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            let line_bytes: Vec<u8> = buf.drain(..=pos).collect();
+            let line = String::from_utf8_lossy(&line_bytes);
+            if let Some(data) = line.trim().strip_prefix("data:") {
+                if let Some(output) = transition_result(data.trim_start())? {
+                    return Ok(output);
+                }
+            }
+        }
+    }
+    Err(Error::server(
+        0,
+        "The orchestrator stream ended before its result arrived",
+    ))
+}
+
 /// A failed read of the stream. A timeout is the idle timeout: the stream
 /// has none in total, so it means the server went silent.
 fn read_error(e: &reqwest::Error) -> Error {
@@ -184,6 +242,25 @@ mod tests {
             serde_json::json!({"error": 0}),
         ] {
             assert!(stream_error(&v).is_none(), "{v}");
+        }
+    }
+
+    #[test]
+    fn test_sse_transition_done_carries_the_output_and_error_fails() {
+        let done =
+            r#"{"state_name":"Done","condition":"ok","raw_output":"the answer","success":true}"#;
+        assert_eq!(
+            transition_result(done).expect("done"),
+            Some("the answer".to_string())
+        );
+        let progress = r#"{"state_name":"CacheCheck","condition":"checking","raw_output":"x"}"#;
+        assert_eq!(transition_result(progress).expect("progress"), None);
+        assert_eq!(transition_result("not json").expect("skipped"), None);
+        let failed =
+            r#"{"state_name":"Error","condition":"failed","raw_output":"all providers failed"}"#;
+        match transition_result(failed) {
+            Err(Error::Server { message, .. }) => assert_eq!(message, "all providers failed"),
+            other => panic!("expected Error::Server, got {other:?}"),
         }
     }
 
