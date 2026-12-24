@@ -10,7 +10,7 @@ async fn main() -> Result<()> {
         ChatMessage::system("You are a helpful assistant."),
         ChatMessage::user("Explain async/await in Rust in 3 bullet points."),
     ];
-    let req = ChatRequest::new("qwen2.5:7b", messages);
+    let req = ChatRequest::new("gemma4:12b", messages);
 
     // Stream response token by token
     let mut rx = client.chat_stream(req).await?;

@@ -1,5 +1,6 @@
-//! `POST /v1/upload-file`: upload a document (PDF, DOCX, image, text file)
-//! as `multipart/form-data`; the server extracts its text and indexes it.
+//! `POST /v1/upload-file`: upload a document (PDF, DOCX, spreadsheet, PPTX,
+//! image, text file) as `multipart/form-data`; the server extracts its text
+//! and indexes it.
 
 use crate::error::{Error, Result};
 use crate::http_client::HttpClient;
@@ -23,6 +24,14 @@ pub struct UploadFileOptions {
     pub pii_policy: Option<PiiPolicy>,
     /// Per-request timeout override, in milliseconds.
     pub timeout_ms: Option<u64>,
+    /// Tags of the document (at most [`crate::MAX_TAGS`] of
+    /// [`crate::MAX_TAG_CHARS`] characters, no comma), sent as one
+    /// comma-separated `tags` field.
+    pub tags: Option<Vec<String>>,
+    /// Groups allowed to read the document, as for
+    /// [`crate::RagUploadOptions::access_groups`], sent as one
+    /// comma-separated `access_groups` field.
+    pub access_groups: Option<Vec<String>>,
 }
 
 /// Quality of the text extracted from the file (absent for images).
@@ -64,7 +73,7 @@ pub struct UploadFileResponse {
     pub chunks_count: usize,
     #[serde(default)]
     pub indexed_at: Option<String>,
-    /// `"text"`, `"image"`, `"pdf"` or `"docx"`.
+    /// `"text"`, `"image"`, `"pdf"`, `"docx"`, `"spreadsheet"` or `"pptx"`.
     #[serde(default)]
     pub content_type: Option<String>,
     #[serde(default)]
@@ -76,9 +85,9 @@ pub struct UploadFileResponse {
 impl HttpClient {
     /// Upload a file for RAG -- POST /v1/upload-file (multipart).
     ///
-    /// PDF, DOCX, images and text files, 10 MB at most for the whole request
-    /// (file, name and fields). The file name sent is the path's last
-    /// component.
+    /// PDF, DOCX, spreadsheets (XLSX, XLSM, XLS), PPTX, images and text files,
+    /// 10 MB at most for the whole request (file, name and fields). The file
+    /// name sent is the path's last component.
     pub async fn upload_file(
         &self,
         path: impl AsRef<Path>,
@@ -108,12 +117,22 @@ impl HttpClient {
     ) -> Result<UploadFileResponse> {
         check_upload_size(data.len())?;
         let options = options.unwrap_or_default();
+        let tags = options.tags.unwrap_or_default();
+        crate::rag_filters::check_tags(&tags, "tags")?;
+        let groups = options.access_groups.unwrap_or_default();
+        crate::rag_access::check_access_groups(&groups)?;
         let mut fields: Vec<(&str, String)> = Vec::new();
         if let Some(title) = title {
             fields.push(("title", title));
         }
         if let Some(policy) = options.pii_policy {
             fields.push(("pii_policy", pii_policy_value(policy).to_string()));
+        }
+        if !tags.is_empty() {
+            fields.push(("tags", tags.join(",")));
+        }
+        if !groups.is_empty() {
+            fields.push(("access_groups", groups.join(",")));
         }
         let boundary = boundary_for(&data);
         let body = multipart_body(&boundary, &filename.into(), &data, &fields);
@@ -239,7 +258,7 @@ fn boundary_for(data: &[u8]) -> String {
     }
 }
 
-/// The `multipart/form-data` body: the `file` part, then each text field.
+/// The `multipart/form-data` body: each text field, then the `file` part.
 /// Quotes and line breaks in the file name are replaced, so a name cannot
 /// end its header early.
 fn multipart_body(
@@ -259,6 +278,15 @@ fn multipart_body(
         })
         .collect();
     let mut body = Vec::with_capacity(data.len() + 512);
+    // Text fields first: the access groups travel before the file.
+    for (name, value) in fields {
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+            )
+            .as_bytes(),
+        );
+    }
     body.extend_from_slice(
         format!(
             "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; \
@@ -268,14 +296,6 @@ fn multipart_body(
     );
     body.extend_from_slice(data);
     body.extend_from_slice(b"\r\n");
-    for (name, value) in fields {
-        body.extend_from_slice(
-            format!(
-                "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
-            )
-            .as_bytes(),
-        );
-    }
     body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
     body
 }
@@ -389,7 +409,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_upload_file_sends_file_title_and_pii_policy() {
+    async fn test_upload_file_sends_file_title_pii_policy_and_tags() {
         let server = upload_server().await;
         let dir = std::env::temp_dir().join(format!("wauldo-upload-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
@@ -399,6 +419,7 @@ mod tests {
         let client = HttpClient::new(HttpConfig::new(server.uri())).expect("client");
         let options = UploadFileOptions {
             pii_policy: Some(PiiPolicy::Keep),
+            tags: Some(vec!["RH".into(), "contrat 2025".into()]),
             ..Default::default()
         };
         let resp = client
@@ -424,6 +445,24 @@ mod tests {
             body.contains("name=\"pii_policy\"\r\n\r\nkeep\r\n"),
             "{body}"
         );
+        assert!(
+            body.contains("name=\"tags\"\r\n\r\nRH,contrat 2025\r\n"),
+            "{body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_upload_file_bytes_refuses_bad_tags_before_sending() {
+        let client = HttpClient::new(HttpConfig::new("http://127.0.0.1:1")).expect("client");
+        let options = UploadFileOptions {
+            tags: Some(vec!["a,b".into()]),
+            ..Default::default()
+        };
+        let err = client
+            .upload_file_bytes(b"hello".to_vec(), "notes.txt", None, Some(options))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::Validation { .. }), "{err:?}");
     }
 
     #[tokio::test]
@@ -438,6 +477,7 @@ mod tests {
         assert!(body.contains("filename=\"notes.txt\""), "{body}");
         assert!(!body.contains("name=\"title\""), "{body}");
         assert!(!body.contains("name=\"pii_policy\""), "{body}");
+        assert!(!body.contains("name=\"tags\""), "{body}");
     }
 
     #[tokio::test]
@@ -521,6 +561,12 @@ mod tests {
         let text = String::from_utf8(body).expect("utf8");
         assert!(text.contains("filename=\"a_b__.pdf\""), "{text}");
         assert!(text.ends_with("--B--\r\n"));
+        let with_groups = multipart_body("B", "a.pdf", b"x", &[("access_groups", "rh".into())]);
+        let text = String::from_utf8(with_groups).expect("utf8");
+        assert!(
+            text.find("name=\"access_groups\"") < text.find("name=\"file\""),
+            "fields go before the file: {text}"
+        );
         let data = b"----WauldoBoundary".repeat(4);
         let boundary = boundary_for(&data);
         assert!(!data

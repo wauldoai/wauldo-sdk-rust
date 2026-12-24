@@ -34,32 +34,35 @@ impl HttpClient {
         body: &impl serde::Serialize,
         timeout_ms: Option<u64>,
     ) -> Result<T> {
-        tracing::debug!("SDK request: POST {}", path);
+        self.send_json(reqwest::Method::POST, path, body, timeout_ms)
+            .await
+    }
+
+    /// A JSON request with any method, through the hooks and the retries.
+    pub(crate) async fn send_json<T: serde::de::DeserializeOwned>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: &impl serde::Serialize,
+        timeout_ms: Option<u64>,
+    ) -> Result<T> {
+        tracing::debug!("SDK request: {} {}", method, path);
         if let Some(hook) = self.on_request {
-            hook("POST", path);
+            hook(method.as_str(), path);
         }
         let url = format!("{}{}", self.base_url, path);
         let json = serde_json::to_value(body)
             .map_err(|e| Error::connection(format!("Serialize error: {}", e)))?;
         let start = std::time::Instant::now();
-        let result = match timeout_ms {
-            Some(ms) => {
-                request_with_retry(&self.client, &self.retry_config, || {
-                    self.client
-                        .post(&url)
-                        .timeout(std::time::Duration::from_millis(ms))
-                        .json(&json)
-                        .build()
-                })
-                .await
+        let result = request_with_retry(&self.client, &self.retry_config, || {
+            let request = self.client.request(method.clone(), &url).json(&json);
+            match timeout_ms {
+                Some(ms) => request.timeout(std::time::Duration::from_millis(ms)),
+                None => request,
             }
-            None => {
-                request_with_retry(&self.client, &self.retry_config, || {
-                    self.client.post(&url).json(&json).build()
-                })
-                .await
-            }
-        };
+            .build()
+        })
+        .await;
         self.fire_response_hooks(&result, start);
         result
     }

@@ -27,6 +27,12 @@ pub struct TaskClaim {
     pub text: String,
     pub supported: bool,
     pub confidence: f64,
+    /// Why the sources contradict the claim (`negation_conflict`,
+    /// `numerical_mismatch` or `contradicted`), or `conflicting_sources` when
+    /// one of them states it and another gives another value. `None` on a claim
+    /// they support or do not state.
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 /// Verification block attached to completed tasks.
@@ -217,10 +223,16 @@ mod tests {
                     {"kind": "a_kind_from_later"}
                 ]
             },
+            "claims": [
+                {"text": "a", "supported": true, "confidence": 0.9},
+                {"text": "b", "supported": false, "confidence": 0.2, "reason": "negation_conflict"}
+            ],
             "failure_reason": "LLM provider timeout",
             "failure_stage": "fact_check"
         }))
         .expect("verification");
+        assert_eq!(v.claims[0].reason, None);
+        assert_eq!(v.claims[1].reason.as_deref(), Some("negation_conflict"));
         assert!(v.honesty_signals.as_ref().expect("signals").is_non_answer);
         let att = v.contract_attestation.expect("attestation");
         assert_eq!(att.verdict, ContractVerdict::Degraded);

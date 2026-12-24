@@ -5,6 +5,8 @@ use crate::conversation::Conversation;
 use crate::error::{Error, RateLimitInfo, Result};
 use crate::http_config::{HttpConfig, STREAM_IDLE_TIMEOUT};
 use crate::http_types::*;
+pub use crate::rag_types::MAX_DOCUMENT_IDS;
+use crate::rag_types::{check_document_ids, rag_query_body};
 use crate::retry::RetryConfig;
 use crate::sse_parser::{parse_sse_stream, read_final_transition};
 use reqwest::header::{HeaderMap, AUTHORIZATION, CONTENT_TYPE};
@@ -55,6 +57,7 @@ impl HttpClient {
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(config.timeout_secs))
             .default_headers(headers.clone())
+            .redirect(reqwest::redirect::Policy::none()) // the default headers would follow
             .build()
             .map_err(|e| Error::connection(format!("HTTP client error: {}", e)))?;
         // A total timeout would cut a stream that is still alive.
@@ -62,6 +65,7 @@ impl HttpClient {
             .connect_timeout(STREAM_CONNECT_TIMEOUT)
             .read_timeout(STREAM_IDLE_TIMEOUT)
             .default_headers(headers)
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| Error::connection(format!("HTTP client error: {}", e)))?;
         Ok(Self {
@@ -132,6 +136,7 @@ impl HttpClient {
         request: ChatRequest,
         timeout_ms: Option<u64>,
     ) -> Result<ChatResponse> {
+        crate::rag_access::check_access(request.access.as_deref())?;
         let mut req = request;
         req.stream = Some(false);
         self.post_with_timeout("/v1/chat/completions", &req, timeout_ms)
@@ -150,6 +155,7 @@ impl HttpClient {
         &self,
         request: ChatRequest,
     ) -> Result<mpsc::Receiver<Result<String>>> {
+        crate::rag_access::check_access(request.access.as_deref())?;
         let mut req = request;
         req.stream = Some(true);
         let resp = self.open_stream("/v1/chat/completions", &req).await?;
@@ -280,10 +286,26 @@ impl HttpClient {
         filename: Option<String>,
         options: RagUploadOptions,
     ) -> Result<RagUploadResponse> {
+        let tags = options.tags.filter(|t| !t.is_empty());
+        if let Some(tags) = &tags {
+            crate::rag_filters::check_tags(tags, "tags")?;
+        }
+        let access_groups = options.access_groups.filter(|g| !g.is_empty());
+        if let Some(groups) = &access_groups {
+            crate::rag_access::check_access_groups(groups)?;
+        }
+        let source_url = options.source_url.filter(|s| !s.trim().is_empty());
+        let metadata = (tags.is_some() || access_groups.is_some() || source_url.is_some())
+            .then_some(RagUploadMetadata {
+                tags,
+                access_groups,
+                source_url,
+            });
         let body = RagUploadBody {
             content: content.into(),
             filename,
             pii_policy: options.pii_policy,
+            metadata,
         };
         crate::upload_file::check_text_upload_size(&body)?;
         self.post_with_timeout("/v1/upload", &body, options.timeout_ms)
@@ -303,7 +325,8 @@ impl HttpClient {
         self.rag_query_with_options(query, options).await
     }
 
-    /// Query RAG with debug mode — returns retrieval funnel diagnostics
+    /// Query RAG with `debug` set; see [`RagQueryOptions::debug`] for what the
+    /// server does with it.
     pub async fn rag_query_debug(
         &self,
         query: impl Into<String>,
@@ -321,13 +344,19 @@ impl HttpClient {
     /// `quality_mode` (`"fast"`, `"balanced"` or `"premium"`) and
     /// `document_ids`. An empty `document_ids`, or one naming more than
     /// [`MAX_DOCUMENT_IDS`] documents, is an `Error::Validation` before any
-    /// request: leave it `None` to ask every document.
+    /// request: leave it `None` to ask every document. So are `messages`
+    /// over the limits of [`crate::rag_messages`], and `filters` that are
+    /// empty or carry tags over [`crate::rag_filters`]'s limits, and an
+    /// `access` over [`crate::rag_access`]'s.
     pub async fn rag_query_with_options(
         &self,
         query: impl Into<String>,
         options: RagQueryOptions,
     ) -> Result<RagQueryResponse> {
         check_document_ids(options.document_ids.as_deref())?;
+        crate::rag_messages::check_messages(options.messages.as_deref())?;
+        crate::rag_filters::check_filters(options.filters.as_ref())?;
+        crate::rag_access::check_access(options.access.as_deref())?;
         self.post("/v1/query", &rag_query_body(query.into(), options))
             .await
     }
@@ -359,13 +388,17 @@ impl HttpClient {
             .open_stream("/v1/orchestrator/parallel", &request)
             .await?;
         let final_output = read_final_transition(resp).await?;
-        Ok(OrchestratorResponse { final_output })
+        Ok(OrchestratorResponse {
+            final_output,
+            ..Default::default()
+        })
     }
 
     /// Verify text claims against source context -- POST /v1/fact-check
     ///
     /// Guard is a hallucination firewall: checks whether LLM output is
     /// supported by source documents, and flags the claims the sources do not support.
+    /// The server rejects a `text` over 64 KB or a `source_context` over 1 MiB with 400.
     ///
     /// When `query` is provided, the response carries a `relevance` block
     /// scoring how well `text` addresses the question — fully decoupled from
@@ -483,39 +516,6 @@ impl HttpClient {
     }
 }
 
-/// Wire body of `POST /v1/query`: `debug` is sent only when set.
-fn rag_query_body(query: String, options: RagQueryOptions) -> RagQueryRequest {
-    RagQueryRequest {
-        query,
-        top_k: options.top_k,
-        debug: options.debug.then_some(true),
-        stream: None,
-        quality_mode: options.quality_mode,
-        document_ids: options.document_ids,
-    }
-}
-
-/// Most documents one question may name.
-pub const MAX_DOCUMENT_IDS: usize = 100;
-
-/// An empty list is refused rather than read as "every document".
-fn check_document_ids(ids: Option<&[String]>) -> Result<()> {
-    match ids {
-        Some([]) => Err(Error::validation_field(
-            "document_ids is empty: leave it out to ask every document",
-            "document_ids",
-        )),
-        Some(ids) if ids.len() > MAX_DOCUMENT_IDS => Err(Error::validation_field(
-            format!(
-                "document_ids names {} documents, at most {MAX_DOCUMENT_IDS}",
-                ids.len()
-            ),
-            "document_ids",
-        )),
-        _ => Ok(()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -608,6 +608,179 @@ mod tests {
             .expect("query");
         let echo = resp.audit.and_then(|a| a.document_ids);
         assert_eq!(echo, Some(vec!["t::a".to_string()]));
+    }
+
+    #[tokio::test]
+    async fn rag_query_sends_messages_and_reads_the_rewrite() {
+        use wiremock::matchers::{body_partial_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/query"))
+            .and(body_partial_json(serde_json::json!({"messages": [
+                {"role": "user", "content": "How much is Starter?"},
+                {"role": "assistant", "content": "9 euros."},
+            ]})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "answer": "a", "sources": [],
+                "audit": {"confidence": 0.9, "retrieval_path": "hybrid",
+                    "sources_evaluated": 1, "sources_used": 1, "best_score": 0.9,
+                    "grounded": true, "confidence_label": "high", "model": "m",
+                    "latency_ms": 5, "standalone_query": "How much is the Pro plan?"},
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = HttpClient::new(HttpConfig::new(server.uri())).unwrap();
+        let options = RagQueryOptions {
+            messages: Some(vec![
+                crate::RagMessage::user("How much is Starter?"),
+                crate::RagMessage::assistant("9 euros."),
+            ]),
+            ..Default::default()
+        };
+        let resp = client
+            .rag_query_with_options("And Pro?", options)
+            .await
+            .expect("query");
+        let rewrite = resp.audit.and_then(|a| a.standalone_query);
+        assert_eq!(rewrite.as_deref(), Some("How much is the Pro plan?"));
+    }
+
+    #[tokio::test]
+    async fn rag_query_sends_filters_and_reads_the_match_count() {
+        use wiremock::matchers::{body_partial_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/query"))
+            .and(body_partial_json(serde_json::json!({"filters": {
+                "tags": ["rh"], "indexed_from": "2025-01-01",
+            }})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "answer": "a", "sources": [],
+                "audit": {"confidence": 0.9, "retrieval_path": "hybrid",
+                    "sources_evaluated": 1, "sources_used": 1, "best_score": 0.9,
+                    "grounded": true, "confidence_label": "high", "model": "m",
+                    "latency_ms": 5, "documents_matched": 2},
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = HttpClient::new(HttpConfig::new(server.uri())).unwrap();
+        let options = RagQueryOptions {
+            filters: Some(crate::RagQueryFilters {
+                tags: Some(vec!["rh".into()]),
+                indexed_from: Some("2025-01-01".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let resp = client
+            .rag_query_with_options("q", options)
+            .await
+            .expect("query");
+        assert_eq!(resp.audit.and_then(|a| a.documents_matched), Some(2));
+    }
+
+    #[tokio::test]
+    async fn rag_query_refuses_an_empty_filter_before_sending() {
+        let client = HttpClient::new(HttpConfig::new("http://127.0.0.1:1")).unwrap();
+        let options = RagQueryOptions {
+            filters: Some(crate::RagQueryFilters::default()),
+            ..Default::default()
+        };
+        let err = client
+            .rag_query_with_options("q", options)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::Validation { .. }), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn rag_upload_sends_tags_in_metadata_only_when_given() {
+        use wiremock::matchers::{body_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let reply = serde_json::json!({"document_id": "d", "chunks_count": 1});
+        Mock::given(method("POST"))
+            .and(path("/v1/upload"))
+            .and(body_json(serde_json::json!({
+                "content": "x", "metadata": {"tags": ["RH"]},
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(reply.clone()))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/upload"))
+            .and(body_json(serde_json::json!({"content": "y"})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(reply))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = HttpClient::new(HttpConfig::new(server.uri())).unwrap();
+        let tagged = RagUploadOptions {
+            tags: Some(vec!["RH".into()]),
+            ..Default::default()
+        };
+        client
+            .rag_upload_with_options("x", None, tagged)
+            .await
+            .expect("tagged upload");
+        let untagged = RagUploadOptions {
+            tags: Some(Vec::new()),
+            ..Default::default()
+        };
+        client
+            .rag_upload_with_options("y", None, untagged)
+            .await
+            .expect("untagged upload");
+    }
+
+    #[tokio::test]
+    async fn rag_upload_sends_the_source_of_the_text_and_leaves_a_blank_one_out() {
+        use wiremock::matchers::{body_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let reply = serde_json::json!({"document_id": "d", "chunks_count": 1});
+        for body in [
+            serde_json::json!({"content": "x", "metadata": {"source_url": "https://example.com/refunds"}}),
+            serde_json::json!({"content": "y"}),
+        ] {
+            Mock::given(method("POST"))
+                .and(path("/v1/upload"))
+                .and(body_json(body))
+                .respond_with(ResponseTemplate::new(200).set_body_json(reply.clone()))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let client = HttpClient::new(HttpConfig::new(server.uri())).unwrap();
+        for (content, source) in [("x", "https://example.com/refunds"), ("y", "  ")] {
+            let options = RagUploadOptions {
+                source_url: Some(source.into()),
+                ..Default::default()
+            };
+            client
+                .rag_upload_with_options(content, None, options)
+                .await
+                .expect("upload");
+        }
+    }
+
+    #[tokio::test]
+    async fn rag_query_bad_messages_are_refused_before_sending() {
+        let options = RagQueryOptions {
+            messages: Some(vec![crate::RagMessage::user("hi"); crate::MAX_MESSAGES + 1]),
+            ..Default::default()
+        };
+        let err = HttpClient::new(HttpConfig::new("http://127.0.0.1:1"))
+            .unwrap()
+            .rag_query_with_options("q", options)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::Validation { .. }), "got {err:?}");
     }
 
     #[tokio::test]

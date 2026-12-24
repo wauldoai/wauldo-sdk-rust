@@ -88,6 +88,7 @@ impl MemoryClient {
             tenant: None,
             client: Client::builder()
                 .timeout(Duration::from_secs(60))
+                .redirect(reqwest::redirect::Policy::none()) // the tenant header would follow
                 .build()
                 .expect("reqwest client"),
         }

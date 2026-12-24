@@ -51,10 +51,12 @@ impl AgentsClient {
             tenant: None,
             client: Client::builder()
                 .timeout(Duration::from_secs(120))
+                .redirect(reqwest::redirect::Policy::none()) // the tenant header would follow
                 .build()
                 .expect("reqwest client"),
             stream_client: Client::builder()
                 .connect_timeout(super::stream::STREAM_CONNECT_TIMEOUT)
+                .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .expect("reqwest client"),
             stream_idle_timeout: super::stream::STREAM_IDLE_TIMEOUT,

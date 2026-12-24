@@ -81,6 +81,11 @@ impl AgentsClient {
         if let Some(share) = opts.auto_share {
             body["auto_share"] = share.into();
         }
+        if let Some(groups) = opts.access {
+            crate::rag_access::check_access(Some(&groups))
+                .map_err(|e| AgentsError::InvalidInput(e.to_string()))?;
+            body["access"] = serde_json::json!({ "groups": groups });
+        }
         self.request::<AgentRunResponse>(
             Method::POST,
             &format!("/v1/agents/{agent_id}/runs{}", wait_query(opts.wait)),

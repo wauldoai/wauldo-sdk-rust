@@ -12,12 +12,38 @@ pub struct ChatRequest {
     pub temperature: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
+    /// OpenAI's newer name for `max_tokens`: send one or the other.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_completion_tokens: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stream: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub top_p: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop: Option<Vec<String>>,
+    /// The groups of the person asking (at most 100), as
+    /// [`crate::RagQueryOptions::access`]: the documents the answer draws on
+    /// are those without access groups and those allowing one of these.
+    /// `Some(vec![])` is a person in no group. `None`: every document of the
+    /// key. Sent as `{"groups": [...]}`; set it with [`ChatRequest::with_access`].
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "reader_access"
+    )]
+    pub access: Option<Vec<String>>,
+}
+
+/// `access` in the shape the server reads, `{"groups": [...]}`.
+fn reader_access<S: serde::Serializer>(
+    groups: &Option<Vec<String>>,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    groups
+        .as_ref()
+        .map(|groups| crate::rag_access::RagQueryAccess {
+            groups: groups.clone(),
+        })
+        .serialize(serializer)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -183,152 +209,9 @@ pub struct EmbeddingUsage {
     pub total_tokens: u32,
 }
 
-// ── RAG ─────────────────────────────────────────────────────────────────
+// ── RAG (in `rag_types`) ────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Serialize)]
-pub struct RagUploadRequest {
-    pub content: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub filename: Option<String>,
-}
-
-/// What happens to personal data (emails, phone numbers…) in an upload.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum PiiPolicy {
-    /// Replace it with placeholders such as `[REDACTED_EMAIL]` (the server default).
-    Redact,
-    /// Store the text as sent — e.g. a support address answers must quote.
-    Keep,
-}
-
-/// Options for [`crate::HttpClient::rag_upload_with_options`].
-#[derive(Debug, Clone, Default)]
-pub struct RagUploadOptions {
-    /// `None`: the server default, [`PiiPolicy::Redact`].
-    pub pii_policy: Option<PiiPolicy>,
-    /// Per-request timeout override, in milliseconds.
-    pub timeout_ms: Option<u64>,
-}
-
-/// Wire body of `POST /v1/upload` with options; [`RagUploadRequest`] stays
-/// as it was so code that builds it keeps compiling.
-#[derive(Debug, Serialize)]
-pub(crate) struct RagUploadBody {
-    pub content: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub filename: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pii_policy: Option<PiiPolicy>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RagUploadResponse {
-    pub document_id: String,
-    pub chunks_count: usize,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct RagQueryRequest {
-    pub query: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub top_k: Option<usize>,
-    /// Enable debug mode — returns retrieval funnel details
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub debug: Option<bool>,
-    /// Enable SSE streaming (sources → token* → audit → \[DONE\])
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub stream: Option<bool>,
-    /// Quality mode: "fast", "balanced", "premium"
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub quality_mode: Option<String>,
-    /// Ask only these documents; `None`: every document.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub document_ids: Option<Vec<String>>,
-}
-
-/// Options for [`crate::HttpClient::rag_query_with_options`].
-#[derive(Debug, Clone, Default)]
-pub struct RagQueryOptions {
-    /// Number of sources to retrieve; `None`: the server default (5).
-    pub top_k: Option<usize>,
-    /// Return the retrieval funnel details (`debug_info`).
-    pub debug: bool,
-    /// `"fast"`, `"balanced"` or `"premium"`; `None`: the server default.
-    pub quality_mode: Option<String>,
-    /// Ask only these documents (the ids `rag_upload` and `upload_file`
-    /// return, at most 100); `None`: every document. The answer's
-    /// `audit.document_ids` echoes them: a server that predates the filter
-    /// echoes nothing and searched every document.
-    pub document_ids: Option<Vec<String>>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RagQueryResponse {
-    pub answer: String,
-    pub sources: Vec<RagSource>,
-    /// Full audit trail — always present
-    #[serde(default)]
-    pub audit: Option<RagAuditInfo>,
-    // Legacy flat fields (servers < v1.6.5 may return these at root level)
-    #[serde(default)]
-    pub confidence: Option<f32>,
-    #[serde(default)]
-    pub grounded: Option<bool>,
-}
-
-impl RagQueryResponse {
-    /// Get confidence from audit (preferred) or legacy flat field
-    pub fn confidence(&self) -> Option<f32> {
-        self.audit
-            .as_ref()
-            .map(|a| a.confidence)
-            .or(self.confidence)
-    }
-
-    /// Get grounded from audit (preferred) or legacy flat field
-    pub fn grounded(&self) -> Option<bool> {
-        self.audit.as_ref().map(|a| a.grounded).or(self.grounded)
-    }
-}
-
-/// Audit trail for RAG responses — verification and accountability
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RagAuditInfo {
-    pub confidence: f32,
-    pub retrieval_path: String,
-    pub sources_evaluated: usize,
-    pub sources_used: usize,
-    pub best_score: f32,
-    pub grounded: bool,
-    pub confidence_label: String,
-    pub model: String,
-    pub latency_ms: u64,
-    /// Retrieval funnel diagnostics (v1.6.5+)
-    #[serde(default)]
-    pub candidates_found: Option<usize>,
-    #[serde(default)]
-    pub candidates_after_tenant: Option<usize>,
-    #[serde(default)]
-    pub candidates_after_score: Option<usize>,
-    #[serde(default)]
-    pub query_type: Option<String>,
-    /// The documents the question was asked of (`document_ids`); `None` when
-    /// every document was, or when the server predates the filter.
-    #[serde(default)]
-    pub document_ids: Option<Vec<String>>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RagSource {
-    pub document_id: String,
-    pub content: String,
-    pub score: f32,
-    #[serde(default)]
-    pub chunk_id: Option<String>,
-    #[serde(default)]
-    pub metadata: Option<serde_json::Value>,
-}
+pub use crate::rag_types::*;
 
 // ── Guard (Fact-Check) ──────────────────────────────────────────────────
 
@@ -382,6 +265,13 @@ pub struct GuardClaim {
     pub reason: Option<String>,
     #[serde(default)]
     pub evidence: Option<String>,
+    /// Another source statement giving a different value
+    /// (`reason == "conflicting_sources"`).
+    #[serde(default)]
+    pub conflicting_evidence: Option<String>,
+    /// A condition the source puts on a verified claim: show it alongside.
+    #[serde(default)]
+    pub caveat: Option<String>,
 }
 
 /// Response from POST /v1/fact-check — the Guard verification API
@@ -405,6 +295,10 @@ pub struct GuardResponse {
     /// is present.
     #[serde(default)]
     pub relevance_warning: Option<String>,
+    /// Why the check that the source states each accepted claim did not cover
+    /// every claim; `None` when it ran in full.
+    #[serde(default)]
+    pub support_check_warning: Option<String>,
     #[serde(default)]
     pub processing_time_ms: Option<u64>,
 }
@@ -469,9 +363,27 @@ pub struct OrchestratorRequest {
     pub prompt: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Response of `POST /v1/orchestrator/execute`. Everything but
+/// `final_output` is `None` from an older server, and from
+/// `orchestrate_parallel`, which reads the output alone from its stream.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OrchestratorResponse {
     pub final_output: String,
+    /// The run's record, an open object: its steps in order
+    /// (`state_transitions`) and how it ended.
+    #[serde(default)]
+    pub journal: Option<serde_json::Value>,
+    /// The answer was already stored for this exact prompt.
+    #[serde(default)]
+    pub result_reuse_hit: Option<bool>,
+    /// The answer was already stored for a prompt close to this one.
+    #[serde(default)]
+    pub semantic_cache_hit: Option<bool>,
+    /// The tier of model the run used, as the server labels it.
+    #[serde(default)]
+    pub model_tier: Option<String>,
+    #[serde(default)]
+    pub prompt_tokens: Option<u32>,
 }
 
 // ── Builders ────────────────────────────────────────────────────────────
@@ -483,10 +395,18 @@ impl ChatRequest {
             messages,
             temperature: None,
             max_tokens: None,
+            max_completion_tokens: None,
             stream: None,
             top_p: None,
             stop: None,
+            access: None,
         }
+    }
+
+    /// Answer for a person in these groups (see [`ChatRequest::access`]).
+    pub fn with_access(mut self, groups: Vec<String>) -> Self {
+        self.access = Some(groups);
+        self
     }
 
     /// Create a quick single-message chat request
@@ -531,6 +451,7 @@ mod pii_policy_tests {
             content: "Write to help@acme.example".into(),
             filename: None,
             pii_policy: Some(PiiPolicy::Keep),
+            metadata: None,
         };
         let json = serde_json::to_value(&keep).expect("serializes");
         assert_eq!(json["pii_policy"], "keep");
@@ -539,6 +460,7 @@ mod pii_policy_tests {
             content: "x".into(),
             filename: None,
             pii_policy: None,
+            metadata: None,
         };
         let json = serde_json::to_value(&unset).expect("serializes");
         assert!(json.get("pii_policy").is_none(), "{json}");

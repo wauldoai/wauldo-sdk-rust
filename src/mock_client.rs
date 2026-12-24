@@ -202,6 +202,22 @@ impl MockHttpClient {
         })
     }
 
+    /// Replace a document's access groups (mocked): checks the groups as the
+    /// client does and answers them folded and sorted, as the server stores
+    /// them.
+    pub async fn set_document_access(
+        &self,
+        document_id: &str,
+        groups: &[String],
+    ) -> Result<crate::DocumentAccessResponse> {
+        crate::rag_access::check_access_groups(groups)?;
+        Ok(crate::DocumentAccessResponse {
+            document_id: document_id.to_string(),
+            access_groups: crate::rag_access::normalised(groups),
+            trace_id: None,
+        })
+    }
+
     /// Query RAG with debug mode (mocked) -- same as rag_query
     pub async fn rag_query_debug(
         &self,
@@ -254,6 +270,7 @@ impl MockHttpClient {
     pub async fn orchestrate(&self, _prompt: impl Into<String>) -> Result<OrchestratorResponse> {
         Ok(OrchestratorResponse {
             final_output: "Mock orchestration result".to_string(),
+            ..Default::default()
         })
     }
 
@@ -264,6 +281,7 @@ impl MockHttpClient {
     ) -> Result<OrchestratorResponse> {
         Ok(OrchestratorResponse {
             final_output: "Mock parallel result".to_string(),
+            ..Default::default()
         })
     }
 

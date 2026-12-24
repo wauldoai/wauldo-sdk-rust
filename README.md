@@ -23,7 +23,6 @@
   <a href="https://wauldo.com/docs">Docs</a> ·
   <a href="https://wauldo.com/leaderboard">Benchmarks</a> ·
   <a href="https://wauldo.com/pricing">Pricing</a> ·
-  <a href="https://rapidapi.com/binnewzzin/api/smart-rag-api">Legacy RapidAPI key</a> ·
   <a href="https://docs.rs/wauldo">API reference</a>
 </p>
 
@@ -78,7 +77,7 @@ Some("numerical_mismatch") - Some("Returns are accepted within 14 days of purcha
 
 The source says 14 days and the claim says 60: the claim is rejected, the recommended action is to block it, and the reason comes with the passage that contradicts it.
 
-**Then run an agent.** An agent run needs a direct API key for `https://api.wauldo.com` (Enterprise, see [pricing](https://wauldo.com/pricing)): `AgentsClient` cannot send the RapidAPI headers. A run is checked against the documents you uploaded, so the sample uploads the policy first.
+**Then run an agent** (paid plans, see [pricing](https://wauldo.com/pricing)). A run is checked against the documents you uploaded, so the sample uploads the policy first.
 
 ```rust
 use wauldo::{AgentsClient, CreateAgentRequest, HttpClient, HttpConfig, RunOptions, DEFAULT_WAIT_TIMEOUT};
@@ -119,29 +118,19 @@ async fn first_agent() -> wauldo::Result<()> {
 
 ## Authentication
 
-| Key | Base URL | How it is sent | Clients |
-|---|---|---|---|
-| Direct API key | `https://api.wauldo.com` | `with_api_key`, sent as `Authorization: Bearer` | every client |
-| Legacy RapidAPI key | `https://smart-rag-api.p.rapidapi.com` | `with_header`: `X-RapidAPI-Key` and `X-RapidAPI-Host` | `HttpClient` only |
+One direct API key works with every client, on `https://api.wauldo.com`: pass it to `with_api_key`, sent as `Authorization: Bearer`.
 
 ```rust
 use wauldo::{AgentsClient, HttpClient, HttpConfig};
 
 fn clients() -> wauldo::Result<()> {
-    // RapidAPI key: the RapidAPI host and its two headers.
-    let _client = HttpClient::new(
-        HttpConfig::new("https://smart-rag-api.p.rapidapi.com")
-            .with_header("X-RapidAPI-Key", "YOUR_RAPIDAPI_KEY")
-            .with_header("X-RapidAPI-Host", "smart-rag-api.p.rapidapi.com"),
-    )?;
-    // Direct API key: the same key for every client.
     let _client = HttpClient::new(HttpConfig::new("https://api.wauldo.com").with_api_key("YOUR_API_KEY"))?;
     let _agents = AgentsClient::new("https://api.wauldo.com").with_api_key("YOUR_API_KEY");
     Ok(())
 }
 ```
 
-A direct key works on `api.wauldo.com`; a legacy RapidAPI key works on the RapidAPI host only. Every client takes its base URL explicitly (`HttpConfig::localhost()` is the local server at `http://localhost:3000`). Plans and limits are on the [pricing page](https://wauldo.com/pricing).
+Every client takes its base URL explicitly (`HttpConfig::localhost()` is the local server at `http://localhost:3000`). Plans and limits are on the [pricing page](https://wauldo.com/pricing).
 
 `AgentsClient`, `MemoryClient`, `WorkflowsClient` and `HistoryClient` also take `with_tenant` for legacy `tig_live_` credentials. For a managed `wld_live_` key, the SDK omits that override and the server derives the account from the key. `POST /v1/embeddings` is not available to managed client keys; the Rust client returns `Error::Server` with code 403 before sending that request.
 
@@ -300,10 +289,12 @@ async fn handle_failure(agents: &AgentsClient, task: &Task) -> wauldo::Result<()
 | `invalid_preset` | The agent names a workflow preset that does not exist | Fix the agent |
 | `invalid_agent_config` | The agent's inline workflow could not be loaded | Fix the agent |
 | `input_too_large` | The request is too large for the model | Shorten the prompt or use fewer or smaller documents |
+| `input_refused` | The model provider's content filter refused the request | Rephrase it: the same request is refused again. It still counts against your quota |
 | `rate_limited` | The model service is saturated | Retry in a few minutes |
-| `timeout` | The run did not finish within its time limit | Retry, or simplify the request |
+| `timeout` | The run did not finish within its time limit | Retry, or simplify the request. If a model call got no answer, the request does not count against your quota; if the run as a whole ran out of time, it does |
 | `model_unavailable` | The model service is temporarily unavailable | Retry later |
-| `run_failed` | The run failed for another reason | Retry later |
+| `sources_unavailable` | Your documents could not be read, so no answer was given | Retry later: the request does not count against your quota |
+| `run_failed` | The run failed for another reason | Retry in a few minutes; if it keeps failing, contact support with the run's id: the task id, the workflow execution id, or the X-Trace-Id of the request that ran it |
 
 New codes may be added: handle an unknown one like `run_failed`. An error that does not start with a code (a task cancelled after 7 days without an approval decision) has `code()` set to `None` and the whole error in `message`.
 
@@ -380,7 +371,9 @@ async fn documents(client: &HttpClient) -> wauldo::Result<()> {
 }
 ```
 
-When the passages do not hold the answer, `answer` says that the documents lack the evidence instead of guessing. `grounded()` says whether the answer rests on the retrieved passages, and `confidence()` is the estimate, from 0 to 1, that those passages answer the question; both are `Option` (`None` when the server sent no audit), and `result.audit` holds the rest of the audit trail. A file (PDF, DOCX, image or text, 10 MB at most) goes through `client.upload_file("returns-policy.pdf", Some("Returns policy".into()), None)`: the server extracts its text. The server replaces the personal data it detects (emails, phone numbers, card numbers, IBANs, social security numbers) with placeholders before indexing; set `pii_policy: Some(PiiPolicy::Keep)` in `UploadFileOptions` (or in `RagUploadOptions`, with `rag_upload_with_options`) to store the text as sent. To ask only some documents, set `document_ids: Some(vec![doc.document_id])` in `RagQueryOptions` and call `rag_query_with_options`; `audit.document_ids` echoes them.
+When the passages do not hold the answer, `answer` says that the documents lack the evidence instead of guessing. `grounded()` says whether the answer rests on the retrieved passages, and `confidence()` is the estimate, from 0 to 1, that those passages answer the question; both are `Option` (`None` when the server sent no audit), and `result.audit` holds the rest of the audit trail. In it, `sources_conflicts` lists passages that give two figures for the same thing, on a sentence the answer repeats from one of them or in which it gives both: two sentences to read, not a ruling (`None`: none was found, not that your documents agree), and `degraded` is `Some(true)` when the estimate was read by a simpler reader than usual (`reading_method` and `degradation_reason` say which and why). A file (PDF, DOCX, image or text, 10 MB at most) goes through `client.upload_file("returns-policy.pdf", Some("Returns policy".into()), None)`: the server extracts its text. The server replaces the personal data it detects (emails, phone numbers, card numbers, IBANs, social security numbers) with placeholders before indexing; set `pii_policy: Some(PiiPolicy::Keep)` in `UploadFileOptions` (or in `RagUploadOptions`, with `rag_upload_with_options`) to store the text as sent. To ask only some documents, set `document_ids: Some(vec![doc.document_id])` in `RagQueryOptions` and call `rag_query_with_options`; `audit.document_ids` echoes them. For a follow-up question, set `messages: Some(vec![RagMessage::user("How much is Starter?"), RagMessage::assistant("Starter costs 9 euros.")])` in `RagQueryOptions`; the server rewrites the question to stand alone, then searches and answers that rewrite, and `audit.standalone_query` shows the rewrite. To search a part of your documents by subject or date, tag them at upload (`tags: Some(vec!["hr".into()])` in `RagUploadOptions` or `UploadFileOptions`) and set `filters: Some(RagQueryFilters { tags: Some(vec!["hr".into()]), indexed_from: Some("2025-01-01".into()), ..Default::default() })` in `RagQueryOptions`: only the documents carrying one of the tags, first indexed on or after that day, are searched (`indexed_before` ends the range, excluded); `audit.documents_matched` counts the documents selected. To cite a pasted text under the place it comes from, set `source_url: Some("https://example.com/refunds".into())` in `RagUploadOptions`.
+
+To let each of your users read only some documents, give each document the groups allowed to read it (`access_groups: Some(vec!["hr".into()])` in `RagUploadOptions` or `UploadFileOptions`; `client.set_document_access(&doc_id, &["hr".into()])` changes them later, an empty slice opens the document to everyone) and set `access: Some(vec!["hr".into()])` in `RagQueryOptions`: the question reads only the documents without groups and those allowing one of these. Your application says who belongs to which group; `access: None` reads every document, and `Some(vec![])` is a person in no group. Chat and agent runs take the same groups: `ChatRequest::quick(model, text).with_access(vec!["hr".into()])` and `RunOptions { access: Some(vec!["hr".into()]), ..Default::default() }` read, and check their answer against, only the documents open to that person.
 
 ### Chat and streaming
 

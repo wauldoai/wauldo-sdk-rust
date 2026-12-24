@@ -4,6 +4,39 @@ All notable changes to the Wauldo Rust SDK.
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-24
+
+### Added
+- `RagUploadOptions::source_url` (`Option<String>`): where a text comes from, a URL or any reference. Answers cite the document's passages under it, in place of the file name. Blank: not sent. `upload_file` does not take it.
+- Responses keep more of what the server sends: `RagUploadResponse::indexed_at`, `content_type` and `trace_id` (and `quality`, which a text upload leaves `None`); `OrchestratorResponse::journal` (the run's record, a `serde_json::Value`), `result_reuse_hit`, `semantic_cache_hit`, `model_tier` and `prompt_tokens`; `DeployedAgent::custom_preset_json`, `head_rev` and `active_rev`; `StateTransition::model`, `temperature`, `seed` and `tool_calls` (the tool calls of a state, as `serde_json::Value`). `None`, 0 or empty from an older server. Until now these fields were dropped.
+- `RagAuditInfo::sources_conflicts` (`Option<Vec<SourcesConflict>>`): passages that contradict each other on what the answer states, one entry per answer sentence (`statement`, `evidence`, `conflicting_evidence`). Two sentences to read, not a ruling. `None` when none was found.
+- `RagAuditInfo::reading_method`, `degraded`, `degradation_reason` (`Option`): how `confidence` was read, and whether a configured reader was missing. `None` from older servers and on a greeting; unknown values are kept as strings.
+- `ChatRequest::max_completion_tokens`: OpenAI's newer name for `max_tokens`. The server now applies `max_tokens`, `temperature`, `top_p` and `stop` to every chat answer, and refuses a value out of bounds (400).
+- Fact-check responses keep what the server sends beside the verdict: `GuardClaim::conflicting_evidence` and `::caveat`, `GuardResponse::support_check_warning`. They were dropped.
+- `RagAuditInfo` has `hierarchical`, `compression_ratio`, `parent_fallback`, `routing` (`RoutingInfo`, `ProviderFallback`), `entity_coverage` (`EntityCoverage`), `fast_path` and `answer_generated`; `RagQueryResponse` has `retrieval_mode` and `trace_id`. All optional; they were dropped.
+- `ChatRequest::access` with `ChatRequest::with_access(groups)` (`chat`, `chat_with_timeout`, `chat_stream`) and `RunOptions::access` (`run_with_options`, `run_and_wait`): the groups of the person asking, sent as `{"groups": [...]}`; the answer draws on, and is checked against, only the documents without groups and those allowing one of these. Malformed groups are an `Error::Validation` (`AgentsError::InvalidInput` on a run) before any request.
+- `RagUploadOptions::access_groups` and `UploadFileOptions::access_groups` (`Option<Vec<String>>`): the groups allowed to read the document (at most `MAX_DOCUMENT_GROUPS` of `MAX_GROUP_CHARS` characters, no comma). `HttpClient::set_document_access(document_id, groups)` replaces them later (empty: every question reads it) and returns `DocumentAccessResponse`; `MockHttpClient` has it too. `RagQueryOptions::access` (`Option<Vec<String>>`) reads only the documents without groups and those allowing one of the groups of the person asking (at most `MAX_READER_GROUPS`; `Some(vec![])`: a person in no group); `RagAuditInfo::documents_matched` counts the documents left. Groups over the limits are an `Error::Validation` before any request.
+- `UploadFileResponse::content_type` can read `"spreadsheet"` (XLSX, XLSM, XLS) or `"pptx"`: `upload_file` now indexes those files.
+- `RagUploadOptions::tags` and `UploadFileOptions::tags` (`Option<Vec<String>>`): the document's tags (at most `MAX_TAGS` of `MAX_TAG_CHARS` characters, no comma). `RagQueryOptions::filters` (`Option<RagQueryFilters>`, with `tags`, `indexed_from`, `indexed_before`, each date RFC 3339 or `YYYY-MM-DD`) searches only the documents carrying one of the tags, first indexed in the range; `RagAuditInfo::documents_matched` counts the documents selected. An empty filter, an empty part of one, or tags over the limits are an `Error::Validation` before any request.
+- `RagQueryOptions::messages` (`Option<Vec<RagMessage>>`, with `RagMessage::user` / `RagMessage::assistant` and `RagRole`): the conversation before a follow-up question, oldest first (at most `MAX_MESSAGES` messages of `MAX_MESSAGE_CHARS` characters). The server rewrites the question to stand alone, then searches and answers that rewrite; `RagAuditInfo::standalone_query` shows the rewrite, `None` when the question was used as asked. Messages over the limits are an `Error::Validation` before any request.
+- `TaskErrorInfo::INPUT_REFUSED` (`input_refused`), in `TaskErrorInfo::KNOWN_CODES`: a failed task whose input the model provider's content filter refused. Rephrase it; the request still counts against your quota.
+- `TaskErrorInfo::SOURCES_UNAVAILABLE` (`sources_unavailable`), in `TaskErrorInfo::KNOWN_CODES`: a failed task whose documents could not be read, so no answer was given. Retry later; the request does not count against your quota.
+- `TaskClaim::reason` (`Option<String>`): why the sources contradict a claim of a task or agent run (`negation_conflict`, `numerical_mismatch` or `contradicted`), or disagree on it (`conflicting_sources`: one states it, another gives another value); absent on a claim they support or do not state.
+- `TaskHistoryEntry::cost_known` (`bool`): whether `cost_micro_usd` is the whole cost of the run. `false`, also from a server that predates the field: the amount is a minimum, and 0 does not mean the run was free.
+
+### Breaking
+- `ChatRequest`, `RunOptions`, `RagQueryOptions`, `RagQueryRequest`, `RagAuditInfo`, `RagQueryResponse`, `GuardClaim`, `GuardResponse`, `RagUploadOptions` and `UploadFileOptions` gain public fields (`messages`, `filters`, `standalone_query`, `documents_matched`, `tags`, `access`, `access_groups`, `source_url`, the audit and fact-check fields above), as do `TaskClaim` (`reason`), `RagUploadResponse`, `OrchestratorResponse`, `DeployedAgent` and `StateTransition` (the response fields above): a struct literal of them must add these fields as `None` (0 for a revision number, an empty `Vec` for `tool_calls`), or end with `..Default::default()` where the type has it (`OrchestratorResponse` and `RagUploadResponse` now do). `TaskHistoryEntry` gains `cost_known`, a `bool`.
+- A redirect answer is an error (`Error::Server`, `AgentsError::Status`) instead of being followed, by every client, streams included: the `tenant` header and the extra headers were sent on to the new address. Set the base URL to the final address (`https://`, no redirecting proxy path).
+
+### Changed
+- README and crate documentation: the RapidAPI option is gone. Create an API key in [Wauldo Studio](https://wauldo.com/studio/keys) and use it on `https://api.wauldo.com`. The quickstart says that agent runs need a paid plan. No code change.
+
+### Fixed
+- `WorkflowsClient::wait_for_run` gave up after 90 s by default while the server lets a run go on for 180 s: a slower run was reported as timed out. The default is now 200 s.
+- A 200 response that is not the expected JSON is an `Error::Server` in every case; it panicked when byte 200 of the body fell inside a multi-byte character.
+- The docs of `RagQueryOptions::top_k` say that the service counts a value above 10 as 10.
+- The docs of `RagQueryOptions::debug` and `rag_query_debug` no longer promise details this SDK does not return: the retrieval funnel is in `audit`.
+
 ## [0.21.0] - 2026-12-07
 
 ### Added

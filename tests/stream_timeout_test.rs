@@ -229,7 +229,7 @@ async fn test_chat_stream_headers_never_sent_times_out_with_its_headers_and_hook
     });
     let mut config = HttpConfig::new(format!("http://{addr}"))
         .with_api_key("sk-test")
-        .with_header("X-RapidAPI-Key", "rk")
+        .with_header("X-Custom-Header", "custom")
         .with_timeout(5);
     config.on_request = Some(|_, _| {
         HEADERS_REQUESTS.fetch_add(1, Ordering::SeqCst);
@@ -253,7 +253,7 @@ async fn test_chat_stream_headers_never_sent_times_out_with_its_headers_and_hook
     // The stream's own client carries the default headers too.
     let head = head_rx.await.expect("request head");
     assert!(head.contains("authorization: bearer sk-test"), "{head}");
-    assert!(head.contains("x-rapidapi-key: rk"), "{head}");
+    assert!(head.contains("x-custom-header: custom"), "{head}");
     let hooks = (
         HEADERS_REQUESTS.load(Ordering::SeqCst),
         HEADERS_RESPONSES.load(Ordering::SeqCst),

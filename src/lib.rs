@@ -4,7 +4,7 @@
 //!
 //! The clients:
 //! - [`HttpClient`] — fact-check ([`HttpClient::fact_check`]), document upload and
-//!   query, chat and streaming. Works with a direct API key or a RapidAPI key.
+//!   query, chat and streaming. Works with a direct API key.
 //! - [`AgentsClient`] — create agents, run them ([`AgentsClient::run_and_wait`]),
 //!   stream a run, pause and approve it; each finished run carries a
 //!   [`TaskVerification`] with its verdict and support score. Needs a direct API key.
@@ -48,6 +48,10 @@ pub mod http_config;
 mod http_request;
 pub mod http_types;
 pub mod mock_client;
+pub mod rag_access;
+pub mod rag_filters;
+pub mod rag_messages;
+pub mod rag_types;
 mod retry;
 mod sse_parser;
 mod transport;
@@ -72,6 +76,11 @@ pub use http_client::{HttpClient, MAX_DOCUMENT_IDS};
 pub use http_config::HttpConfig;
 pub use http_types::*;
 pub use mock_client::MockHttpClient;
+pub use rag_access::{
+    DocumentAccessResponse, RagQueryAccess, MAX_DOCUMENT_GROUPS, MAX_GROUP_CHARS, MAX_READER_GROUPS,
+};
+pub use rag_filters::{RagQueryFilters, MAX_TAGS, MAX_TAG_CHARS};
+pub use rag_messages::{RagMessage, RagRole, MAX_MESSAGES, MAX_MESSAGE_CHARS};
 pub use types::*;
 pub use upload_file::{
     DocumentQuality, UploadFileOptions, UploadFileResponse, MAX_UPLOAD_FILE_SIZE,

@@ -56,7 +56,12 @@ pub struct TaskHistoryEntry {
     pub support_score: f64,
     pub halluc_rate: f64,
     pub latency_ms: u64,
+    /// What the run's model calls cost, in millionths of a dollar. Read it with `cost_known`.
     pub cost_micro_usd: u64,
+    /// Whether `cost_micro_usd` is the whole cost. `false` (also from a server that predates
+    /// the field): the amount is a minimum, and 0 does not mean the run was free.
+    #[serde(default)]
+    pub cost_known: bool,
     pub claims_count: u32,
     #[serde(default)]
     pub model: Option<String>,
@@ -102,6 +107,7 @@ impl HistoryClient {
             tenant: None,
             client: Client::builder()
                 .timeout(Duration::from_secs(60))
+                .redirect(reqwest::redirect::Policy::none()) // the tenant header would follow
                 .build()
                 .expect("reqwest client"),
         }
@@ -310,5 +316,23 @@ mod tests {
         assert_eq!(urlencode("abc-123_._~"), "abc-123_._~");
         assert_eq!(urlencode("a b"), "a%20b");
         assert_eq!(urlencode("a+b/c"), "a%2Bb%2Fc");
+    }
+
+    #[test]
+    fn test_history_entry_says_whether_its_cost_is_known() {
+        let entry = |known: serde_json::Value| -> TaskHistoryEntry {
+            let mut row = serde_json::json!({
+                "task_id": "t", "tenant_id": "org", "verdict": "SAFE", "support_score": 1.0,
+                "halluc_rate": 0.0, "latency_ms": 10, "cost_micro_usd": 0, "claims_count": 1,
+                "created_at": 1
+            });
+            if !known.is_null() {
+                row["cost_known"] = known;
+            }
+            serde_json::from_value(row).expect("entry")
+        };
+        assert!(entry(true.into()).cost_known);
+        assert!(!entry(false.into()).cost_known);
+        assert!(!entry(serde_json::Value::Null).cost_known);
     }
 }

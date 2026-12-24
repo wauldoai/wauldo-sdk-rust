@@ -26,7 +26,7 @@ pub struct HttpConfig {
     pub max_retries: u32,
     /// Base backoff duration in milliseconds (default: 1000)
     pub retry_backoff_ms: u64,
-    /// Extra headers added to every request (e.g. X-RapidAPI-Key)
+    /// Extra headers added to every request (e.g. `X-Custom-Header`)
     pub extra_headers: HashMap<String, String>,
     /// Called before each request with (method, path)
     pub on_request: Option<fn(&str, &str)>,
@@ -64,8 +64,8 @@ impl HttpConfig {
     /// # Example
     /// ```rust
     /// use wauldo::HttpConfig;
-    /// let config = HttpConfig::new("https://wauldo-api.p.rapidapi.com");
-    /// assert_eq!(config.base_url, "https://wauldo-api.p.rapidapi.com");
+    /// let config = HttpConfig::new("https://api.wauldo.com");
+    /// assert_eq!(config.base_url, "https://api.wauldo.com");
     /// ```
     pub fn new(base_url: impl Into<String>) -> Self {
         Self {
@@ -92,7 +92,7 @@ impl HttpConfig {
         self
     }
 
-    /// Add a custom header to every request (e.g. `X-RapidAPI-Key`)
+    /// Add a custom header to every request (e.g. `X-Custom-Header`)
     pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.extra_headers.insert(name.into(), value.into());
         self

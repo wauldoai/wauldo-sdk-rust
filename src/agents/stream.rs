@@ -258,6 +258,10 @@ fn terminal_transition(raw: &serde_json::Value) -> AgentsResult<Option<StateTran
         completion_tokens: 0,
         repair_count: 0,
         cache_hit: false,
+        model: None,
+        temperature: None,
+        seed: None,
+        tool_calls: Vec::new(),
     }))
 }
 

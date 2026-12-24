@@ -21,10 +21,13 @@ fn verified_response() -> GuardResponse {
             action: "allow".into(),
             reason: None,
             evidence: None,
+            conflicting_evidence: None,
+            caveat: None,
         }],
         mode_warning: None,
         relevance: None,
         relevance_warning: None,
+        support_check_warning: None,
         processing_time_ms: Some(0),
     }
 }
@@ -48,10 +51,13 @@ fn rejected_response() -> GuardResponse {
             action: "block".into(),
             reason: Some("numerical_mismatch".into()),
             evidence: None,
+            conflicting_evidence: None,
+            caveat: None,
         }],
         mode_warning: None,
         relevance: None,
         relevance_warning: None,
+        support_check_warning: None,
         processing_time_ms: Some(0),
     }
 }
@@ -76,6 +82,8 @@ fn weak_response() -> GuardResponse {
                 action: "allow".into(),
                 reason: None,
                 evidence: None,
+                conflicting_evidence: None,
+                caveat: None,
             },
             GuardClaim {
                 text: "Claim B".into(),
@@ -87,11 +95,14 @@ fn weak_response() -> GuardResponse {
                 action: "block".into(),
                 reason: Some("insufficient_evidence".into()),
                 evidence: None,
+                conflicting_evidence: None,
+                caveat: None,
             },
         ],
         mode_warning: None,
         relevance: None,
         relevance_warning: None,
+        support_check_warning: None,
         processing_time_ms: None,
     }
 }

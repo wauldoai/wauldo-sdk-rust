@@ -105,6 +105,16 @@ pub struct DeployedAgent {
     pub model_name: String,
     #[serde(default)]
     pub preset: Option<String>,
+    /// The inline workflow given when the agent was created, as a JSON
+    /// string. Once the agent has revisions, the active one is what runs.
+    #[serde(default)]
+    pub custom_preset_json: Option<String>,
+    /// Highest revision number given so far; 0: the agent has no revision.
+    #[serde(default)]
+    pub head_rev: u32,
+    /// The revision the agent runs; 0 when it has none.
+    #[serde(default)]
+    pub active_rev: u32,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -213,6 +223,12 @@ pub struct RunOptions {
     /// Publish the run at creation: [`AgentRunResponse::share_url`] is then
     /// set.
     pub auto_share: Option<bool>,
+    /// The groups of the person the run works for (at most 100). The
+    /// documents the run reads, and those its verdict is checked against,
+    /// are then those without access groups and those allowing one of
+    /// these; `Some(vec![])` is a person in no group. `None`: every document
+    /// of the key.
+    pub access: Option<Vec<String>>,
 }
 
 /// `?wait=N` for a positive wait, the empty string otherwise. Rounded up: the
@@ -429,6 +445,19 @@ pub struct StateTransition {
     pub repair_count: u32,
     #[serde(default)]
     pub cache_hit: bool,
+    /// The model that answered this state; `None` when no model was called.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Temperature and seed the model was called with, when they were set.
+    #[serde(default)]
+    pub temperature: Option<f32>,
+    #[serde(default)]
+    pub seed: Option<u64>,
+    /// The tool calls of this state, in order: each an object with `tool`,
+    /// `args`, `success`, `duration_ms`, `args_truncated` and, on a
+    /// failure, `error`. Empty when the state called no tool.
+    #[serde(default)]
+    pub tool_calls: Vec<serde_json::Value>,
 }
 
 /// State names of the stream's last event, one per terminal status (exact

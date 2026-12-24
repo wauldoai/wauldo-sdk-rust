@@ -18,7 +18,7 @@ async fn main() -> Result<()> {
         .data
         .first()
         .map(|m| m.id.clone())
-        .unwrap_or_else(|| "qwen2.5:7b".to_string());
+        .unwrap_or_else(|| "gemma4:12b".to_string());
 
     // Send a chat request
     let messages = vec![

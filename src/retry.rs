@@ -53,11 +53,7 @@ pub async fn request_with_retry<T: serde::de::DeserializeOwned>(
                     .await
                     .map_err(|e| Error::connection(format!("Read body error: {}", e)))?;
                 return serde_json::from_str::<T>(&body).map_err(|e| {
-                    let preview = if body.len() > 200 {
-                        &body[..200]
-                    } else {
-                        &body
-                    };
+                    let preview: String = body.chars().take(200).collect();
                     Error::server(
                         status as i32,
                         format!("Invalid response: {} — body: {}", e, preview),
@@ -148,6 +144,18 @@ mod tests {
         };
         let url = format!("{}/v1/models", server.uri());
         request_with_retry(&client, &config, || client.get(&url).build()).await
+    }
+
+    #[tokio::test]
+    async fn invalid_body_cut_inside_a_character_is_an_error() {
+        let server = MockServer::start().await;
+        let body = format!("{}é, not JSON", "a".repeat(199)); // byte 200 is inside the é
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&server)
+            .await;
+        let err = call(&server).await.expect_err("not JSON");
+        assert!(err.to_string().contains("Invalid response"), "{err}");
     }
 
     #[tokio::test]

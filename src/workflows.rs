@@ -158,6 +158,7 @@ impl WorkflowsClient {
             tenant: None,
             client: Client::builder()
                 .timeout(Duration::from_secs(120))
+                .redirect(reqwest::redirect::Policy::none()) // the tenant header would follow
                 .build()
                 .expect("reqwest client"),
         }
@@ -347,10 +348,10 @@ impl WorkflowsClient {
     /// Poll [`Self::get_run`] until the run reaches a terminal status.
     ///
     /// Returns [`AgentsError::InvalidInput`] if the run hasn't terminated
-    /// within `timeout`. The server enforces its own 60s wall-clock cap per
-    /// run, so a timeout larger than ~75s is just slack for polling overhead.
+    /// within `timeout`. The server stops a run after 180 s, so the default
+    /// sees every run end.
     ///
-    /// Defaults: `timeout = 90s`, `poll_interval = 1s`.
+    /// Defaults: `timeout = 200s`, `poll_interval = 1s`.
     pub async fn wait_for_run(
         &self,
         workflow_id: &str,
@@ -358,7 +359,7 @@ impl WorkflowsClient {
         timeout: Option<Duration>,
         poll_interval: Option<Duration>,
     ) -> AgentsResult<WorkflowExecution> {
-        let timeout = timeout.unwrap_or_else(|| Duration::from_secs(90));
+        let timeout = timeout.unwrap_or_else(|| Duration::from_secs(200));
         let poll_interval = poll_interval.unwrap_or_else(|| Duration::from_secs(1));
         let deadline = Instant::now() + timeout;
         loop {
