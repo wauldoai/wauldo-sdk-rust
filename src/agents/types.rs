@@ -137,6 +137,10 @@ pub struct CreateAgentRequest {
 
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct UpdateAgentRequest {
+    /// Renames the agent, which keeps its id. A name another agent of the
+    /// account holds is refused (HTTP 409).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -533,4 +537,21 @@ pub(crate) async fn bounded_read(
         buf.extend_from_slice(&chunk);
     }
     Ok(buf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_update_agent_request_rename_sends_the_name_alone() {
+        let rename = UpdateAgentRequest {
+            name: Some("support-bot".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&rename).unwrap(),
+            serde_json::json!({ "name": "support-bot" })
+        );
+    }
 }

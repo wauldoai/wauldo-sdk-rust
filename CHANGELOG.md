@@ -2,7 +2,13 @@
 
 All notable changes to the Wauldo Rust SDK.
 
-## [Unreleased]
+## [0.23.0] - 2026-12-24
+
+### Added
+- `UpdateAgentRequest::name` renames an agent, which keeps its id. A name another agent of the account holds is refused (HTTP 409). An older server ignores it: compare the `name` of the returned agent.
+
+### Breaking
+- `UpdateAgentRequest` gains the public field `name`: a struct literal of it must add it (`None` to keep the name), or end with `..Default::default()`.
 
 ## [0.22.0] - 2026-12-24
 

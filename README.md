@@ -324,7 +324,7 @@ async fn check(client: &HttpClient) -> wauldo::Result<()> {
 }
 ```
 
-`verdict` is `verified`, `weak` or `rejected`; `action` is `allow`, `review` or `block`. The default mode, `lexical`, is the fastest: it accepts a claim on its wording, and a meaning check can still reject it, never accept it; `hybrid` and `semantic` also accept on meaning. `guard` is an alias of `fact_check`.
+`verdict` is `verified`, `weak` or `rejected`; `action` is `allow`, `review` or `block`. The default mode, `lexical`, is the fastest: it accepts a claim on its wording, and a meaning check can still reject it, never accept it; `hybrid` and `semantic` also accept on meaning. A claim counts as supported (`supported`, `supported_claims`) when it is `verified`, or `weak` once every claim went through that meaning check; never when two sources disagree on it (`conflicting_sources`), nor while `support_check_warning` says the check was incomplete. `guard` is an alias of `fact_check`.
 
 Pass the user's question as `query` to also learn whether the text answers it. A text can be fully verified and still off-topic: `relevance` never changes the factual verdict. Read it through its `verdict`, not through the raw `score`.
 

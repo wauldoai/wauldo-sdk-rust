@@ -255,6 +255,8 @@ pub struct GuardClaim {
     pub text: String,
     #[serde(default)]
     pub claim_type: Option<String>,
+    /// `verified`, or `weak` once every claim was fully checked (no
+    /// `support_check_warning`); never with `conflicting_sources`.
     pub supported: bool,
     pub confidence: f32,
     #[serde(default)]

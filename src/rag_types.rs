@@ -40,7 +40,8 @@ pub struct RagUploadOptions {
     pub access_groups: Option<Vec<String>>,
     /// Where the text comes from (a URL or any reference). Answers cite the
     /// document's passages under it, in place of the file name. `None` or
-    /// blank: not sent.
+    /// blank: not sent. At most 2,048 characters, without a control
+    /// character (400 from the server otherwise).
     pub source_url: Option<String>,
 }
 
